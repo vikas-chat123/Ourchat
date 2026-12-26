@@ -133,12 +133,14 @@ header{background:#008069;font-size:1.1rem;gap:8px}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
 <script>
 // Replace this with the config from your Firebase project
 firebase.initializeApp({
   apiKey: "AIzaSyAae3TLWyRr9FUBYTR6FWtt9jQ2d6C_eTA",
   authDomain: "chat-1638e.firebaseapp.com",
   projectId: "chat-1638e",
+  messagingSenderId: "984111126944",
   appId: "1:984111126944:web:8e285a29056bff0f656cc5"
 });
 
@@ -207,6 +209,13 @@ function render() {
     btn.onclick = () => uid === me ? openProfile() : openChat(auth.currentUser, uid);
     return btn;
   });
+  if ('Notification' in window && 'serviceWorker' in navigator) {
+    const bell = document.createElement('button');
+    bell.textContent = Notification.permission === 'granted' ? 'Notifications on. Tap to refresh' : 'Turn on notifications';
+    bell.dataset.i = '!';
+    bell.onclick = enablePush;
+    rows.push(bell);
+  }
   $('people').replaceChildren($('people').firstElementChild, ...rows);
   $('myav').replaceChildren(avatar(me));
   if (peer) {
@@ -312,6 +321,7 @@ auth.onAuthStateChanged(user => {
   info = {};
   marked = {};
   beat();
+  if ('Notification' in window && Notification.permission === 'granted') savePush().catch(e => console.error(e));
   render();
 });
 
@@ -389,7 +399,9 @@ function openChat(user, other) {
 function post(target, data) {
   if (reply) data.reply = reply;
   setReply('');
-  return target.add({ ...data, uid: auth.currentUser.uid, at: firebase.firestore.FieldValue.serverTimestamp() });
+  const ids = target.path === 'messages' ? [ME, FIRST] : target.path.split('/')[1].split('_');
+  return target.add({ ...data, uid: auth.currentUser.uid, at: firebase.firestore.FieldValue.serverTimestamp() })
+    .then(() => { notify(ids.find(x => x !== me), 'message'); });
 }
 
 $('send').onsubmit = e => {
@@ -467,7 +479,7 @@ function showCall(c, text) {
   $('mute').textContent = 'Mute';
   $('local').hidden = !c.video;
   $('call').hidden = false;
-  c.timer = setTimeout(hangup, 45000);
+  c.timer = setTimeout(hangup, 60000);
 }
 
 function cleanup() {
@@ -527,6 +539,7 @@ async function startCall(video) {
     if (call !== c) return;
     c.sent = true;
     await c.ref.set({ from: me, video, offer: JSON.stringify(pc.localDescription), at: Date.now() });
+    notify(c.other, 'call');
   } catch (e) { failed(c, e); }
 }
 
@@ -618,6 +631,34 @@ function markRead() {
 document.addEventListener('visibilitychange', () => { beat(); markRead(); });
 window.addEventListener('pagehide', () => me && contacts().forEach(uid => saveStatus(uid, { online: false, seen: stamp() })));
 setInterval(() => { if (document.visibilityState === 'visible') beat(); paint(); }, 60000);
+
+const PUSH_KEY = 'BDaXpdGoGZ6X1M_62YAYUA-xl0DnaX4Flz8QDc5lJgo4iJCr7SKoItAl5c0a70BSuPlOv7oXg7uIKGIzepgXqY4';
+const PUSH_URL = 'https://script.google.com/macros/s/AKfycbxdtOPU1MeAYa0qlBQ5WzqNpdDtuch-YMsk-62HZAG3ajXPxOkMaAnFcIiKM-O-oU-B/exec';
+
+// Ask Google Apps Script to alert the other person's phone
+async function notify(to, type) {
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    await fetch(PUSH_URL, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ idToken, to, type }) });
+  } catch (e) { console.error(e); }
+}
+
+// Save this phone's notification address
+async function savePush() {
+  const reg = await navigator.serviceWorker.register('firebase-messaging-sw.js');
+  await navigator.serviceWorker.ready;
+  const token = await firebase.messaging().getToken({ vapidKey: PUSH_KEY, serviceWorkerRegistration: reg });
+  await db.collection('pushTokens').doc(me).set({ token });
+}
+
+async function enablePush() {
+  try {
+    if (await Notification.requestPermission() !== 'granted') return alert('Please allow notifications in your browser settings.');
+    await savePush();
+    alert('Notifications are on for this phone.');
+    render();
+  } catch (e) { alert('Could not turn on notifications: ' + e.message); }
+}
 
 const icons = {
   acall: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>',
