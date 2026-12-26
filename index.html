@@ -93,6 +93,12 @@ header{background:#008069;font-size:1.1rem;gap:8px}
 #mic,#go2{background:#008069}
 #mic.rec{background:#e11d48}
 #call{background:#0b141a}
+.whobox{display:flex;flex-direction:column;flex:1;min-width:0;line-height:1.2}
+#seen{font-size:.75rem;font-weight:400;opacity:.85}
+.me::after{display:none}
+.meta{display:flex;justify-content:flex-end;align-items:center;gap:4px;font-size:.7rem;color:#667781}
+.tk{color:#8696a0;font-weight:700;letter-spacing:-4px;padding-right:4px;font-size:.85rem}
+.tk.seen{color:#1fae4b}
 </style>
 </head>
 <body>
@@ -110,7 +116,7 @@ header{background:#008069;font-size:1.1rem;gap:8px}
   <button id="avbtn">Change photo</button><button id="save">Save name</button><button id="done">Back</button>
 </div>
 <div id="chat" hidden>
-  <header><button type="button" id="back" aria-label="Back">←</button><span id="headav"></span><strong id="who"></strong><button type="button" id="acall" aria-label="Voice call"></button><button type="button" id="vcall" aria-label="Video call"></button><button type="button" id="wall" aria-label="Wallpaper">🎨</button></header>
+  <header><button type="button" id="back" aria-label="Back">←</button><span id="headav"></span><span class="whobox"><strong id="who"></strong><small id="seen"></small></span><button type="button" id="acall" aria-label="Voice call"></button><button type="button" id="vcall" aria-label="Video call"></button><button type="button" id="wall" aria-label="Wallpaper">🎨</button></header>
   <div id="wallbar" hidden><input id="wallfile" type="file" accept="image/*" hidden><button type="button" id="wallpick">Choose wallpaper</button><button type="button" id="wallreset">Remove</button></div>
   <div id="list"></div>
   <div id="emojis" hidden></div>
@@ -291,10 +297,21 @@ auth.onAuthStateChanged(user => {
   for (const uid of visible.filter(u => u !== me)) {
     watching.push(chatFor(me, uid).orderBy('at', 'desc').limit(1).onSnapshot(snap => {
       last[uid] = snap.empty ? '' : summary(snap.docs[0].data());
+      const m = !snap.empty && snap.docs[0].data();
+      if (m && m.uid === uid) mark(uid, 'delivered', m.at);
       render();
     }, e => console.error(e)));
   }
   for (const uid of visible.filter(u => u !== me)) watching.push(watchCall(uid));
+  for (const uid of visible.filter(u => u !== me)) {
+    watching.push(statusRef(uid).onSnapshot(doc => {
+      info[uid] = (doc.data() || {})[uid];
+      paint();
+    }, e => console.error(e)));
+  }
+  info = {};
+  marked = {};
+  beat();
   render();
 });
 
@@ -316,9 +333,11 @@ $('noreply').onclick = () => setReply('');
 
 function openChat(user, other) {
   closeChat();
+  latest = null;
   col = chatFor(user.uid, other);
   peer = other;
   render();
+  $('seen').textContent = '';
   applyWall();
   $('wallbar').hidden = true;
   show('chat');
@@ -352,9 +371,17 @@ function openChat(user, other) {
         el.append(del);
       }
       el.onclick = () => el.classList.toggle('open');
+      if (m.uid === user.uid) {
+        const meta = node('div', 'meta', el.dataset.time), tk = node('span', 'tk', '✓');
+        tk.dataset.at = m.at && !doc.metadata.hasPendingWrites ? m.at.toMillis() : 0;
+        meta.append(tk);
+        el.append(meta);
+      } else if (m.at) latest = m.at;
       items.push(el);
     }
     $('list').replaceChildren(...items);
+    paint();
+    markRead();
     $('list').scrollTop = $('list').scrollHeight;
   }, e => alert(e.message));
 }
@@ -544,6 +571,53 @@ $('mute').onclick = () => {
   track.enabled = !track.enabled;
   $('mute').textContent = track.enabled ? 'Mute' : 'Unmute';
 };
+
+let info = {}, marked = {};
+const statusRef = other => db.collection('status').doc([me, other].sort().join('_'));
+const contacts = () => me === ME ? [FIRST, NEW] : PEOPLE[me] ? [ME] : [];
+const stamp = () => firebase.firestore.FieldValue.serverTimestamp();
+const saveStatus = (other, data) => statusRef(other).set({ [me]: data }, { merge: true }).catch(e => console.error(e));
+
+// Record how far I have received (delivered) or looked at (read) this chat
+function mark(other, field, at) {
+  const key = me + other + field;
+  if (!at || (marked[key] || 0) >= at.toMillis()) return;
+  marked[key] = at.toMillis();
+  saveStatus(other, { [field]: at });
+}
+
+function beat() {
+  if (!me) return;
+  const online = document.visibilityState === 'visible';
+  contacts().forEach(uid => saveStatus(uid, { online, seen: stamp() }));
+}
+
+function paint() {
+  if (!peer) return;
+  const i = info[peer] || {};
+  for (const tk of document.querySelectorAll('.tk')) {
+    const at = Number(tk.dataset.at);
+    const read = at && i.read && i.read.toMillis() >= at;
+    const got = read || (at && i.delivered && i.delivered.toMillis() >= at);
+    tk.textContent = got ? '✓✓' : '✓';
+    tk.classList.toggle('seen', !!read);
+  }
+  let text = '';
+  if (i.seen) {
+    const d = i.seen.toDate();
+    text = i.online && Date.now() - d < 150000 ? 'online' : 'last seen ' + d.toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  }
+  $('seen').textContent = text;
+}
+
+let latest = null;
+function markRead() {
+  if (col && peer && latest && document.visibilityState === 'visible') mark(peer, 'read', latest);
+}
+
+document.addEventListener('visibilitychange', () => { beat(); markRead(); });
+window.addEventListener('pagehide', () => me && contacts().forEach(uid => saveStatus(uid, { online: false, seen: stamp() })));
+setInterval(() => { if (document.visibilityState === 'visible') beat(); paint(); }, 60000);
 
 const icons = {
   acall: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>',
