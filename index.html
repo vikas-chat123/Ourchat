@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Our Chat</title>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#231a47;--violet:#5b3fd6;--pink:#ff5d8f;--sun:#ffc145;--paper:#f4f1ff}
+html,body{height:100%;margin:0;font-family:Nunito,system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+*{box-sizing:border-box}
+h2{font-family:'Baloo 2',system-ui,sans-serif;margin:0}
+#login,#people,#chat{height:100%;display:flex;flex-direction:column;max-width:640px;margin:auto}
+[hidden]{display:none!important}
+input,button{font:inherit;border:0;border-radius:999px;padding:13px 18px}
+input{background:#fff;color:var(--ink);border:2px solid #ddd6fa}
+input:focus,button:focus-visible{outline:3px solid var(--sun);outline-offset:1px}
+button{background:linear-gradient(135deg,var(--violet),var(--pink));color:#fff;font-weight:700;cursor:pointer}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.6}
+#login{justify-content:center;gap:12px;padding:28px}
+#login h2{font-size:3rem;text-align:center;color:var(--violet);margin-bottom:12px}
+#err{color:#b3123f;text-align:center}
+#people{gap:12px;overflow-y:auto;background:#fff}
+#people h2{font-size:2rem;color:#fff;background:linear-gradient(135deg,var(--violet),var(--pink));padding:28px 22px 18px;border-radius:0 0 30px 30px}
+#people button{display:flex;align-items:center;gap:14px;margin:0 14px;padding:12px;background:var(--paper);color:var(--ink);border-radius:20px;text-align:left;font-size:1.15rem}
+.av{display:grid;flex:none;place-items:center;width:48px;height:48px;border-radius:50%;background:var(--sun) center/cover;color:var(--ink);font-family:'Baloo 2',sans-serif;font-size:1.5rem;text-transform:uppercase}
+#profile{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px}
+#myav .av{width:120px;height:120px;font-size:3.5rem}
+header .av{width:40px;height:40px;font-size:1.2rem}
+#who{flex:1}
+#wallbar{display:flex;gap:8px;justify-content:center;padding:8px;background:#fff}
+header{display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--violet);color:#fff;font-family:'Baloo 2',sans-serif;font-size:1.35rem}
+#back{background:rgba(255,255,255,.18);width:44px;height:44px;padding:0;font-size:1.3rem}
+#list{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:8px;background:radial-gradient(#d9d0fb 1.5px,transparent 1.5px) 0 0/22px 22px}
+.m{max-width:80%;flex-shrink:0;align-self:flex-start;background:#fff;padding:9px 14px;border-radius:20px 20px 20px 5px;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 2px 0 #d9d0fb}
+.me{align-self:flex-end;background:var(--violet);color:#fff;border-radius:20px 20px 5px 20px;box-shadow:0 2px 0 #3d28a0}
+.m::after{content:attr(data-time);display:block;font-size:.7rem;text-align:right;opacity:.65;margin-top:2px}
+.m img,.m video{display:block;max-width:100%;max-height:320px;border-radius:12px}
+form{display:flex;gap:8px;padding:10px;background:#fff}
+#text{flex:1;min-width:0}
+#attach{width:50px;flex:none;padding:0;font-size:1.5rem;background:var(--sun);color:var(--ink)}
+.m .del{display:none}
+.m.open .del{display:block;margin-top:6px;padding:4px 12px;font-size:.8rem;background:rgba(255,255,255,.22)}
+#emojis{display:flex;flex-wrap:wrap;justify-content:center;max-height:150px;overflow-y:auto;background:#fff;padding:6px}
+#emojis button,#emo{background:none;color:var(--ink);padding:6px;font-size:1.6rem}
+#emo{flex:none}
+svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;display:block}
+#back,#wall,#emo,#attach,#mic,#go2{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border-radius:50%}
+#wall{background:rgba(255,255,255,.18)}
+#emo,#attach{background:none;color:var(--violet)}
+form{align-items:center;gap:4px}
+#mic.rec{background:#e11d48;animation:p 1s infinite alternate}
+@keyframes p{to{transform:scale(1.12)}}
+.day{align-self:center;background:#fff;border-radius:999px;padding:3px 12px;font-size:.75rem;flex-shrink:0}
+.quote{border-left:3px solid var(--sun);padding:2px 8px;margin-bottom:4px;font-size:.85rem;opacity:.8}
+.m .act{display:none}
+.m.open .act{display:inline-block;margin:6px 6px 0 0;padding:4px 12px;font-size:.8rem;background:var(--sun);color:var(--ink)}
+.m audio{display:block;max-width:100%;width:240px}
+#replybar{display:flex;gap:8px;align-items:center;justify-content:space-between;background:#fff;padding:6px 14px;font-size:.85rem}
+#replybar button{padding:4px 12px}
+.row{display:flex;flex-direction:column;min-width:0}
+.row small{font-size:.85rem;opacity:.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#vcall,#acall{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;background:rgba(255,255,255,.18)}
+#call{position:fixed;inset:0;z-index:9;background:#1b1238;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center}
+#remote{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#local{position:absolute;top:14px;right:14px;width:100px;border-radius:14px;transform:scaleX(-1)}
+#call h2,#cstatus{position:relative;text-shadow:0 1px 6px #000}
+#cbtns{position:absolute;bottom:40px;display:flex;gap:12px}
+#accept{background:#16a34a}
+#hang{background:#e11d48}
+
+/* WhatsApp-style theme */
+:root{--ink:#111b21;--violet:#008069;--pink:#008069;--sun:#d1d7db;--paper:#fff}
+html,body{font-family:Roboto,system-ui,sans-serif;background:#d1d7db}
+h2,header,.av{font-family:Roboto,system-ui,sans-serif}
+#login,#people,#chat,#profile{background:#fff}
+button{background:#008069}
+input:focus,button:focus-visible{outline-color:#25d366}
+input{border:1px solid #d1d7db}
+#people{gap:0}
+#people h2{border-radius:0;background:#008069;padding:18px 16px;font-size:1.35rem}
+#people button{margin:0;border-radius:0;background:#fff;border-bottom:1px solid #e9edef;padding:12px 16px}
+header{background:#008069;font-size:1.1rem;gap:8px}
+#back,#wall,#acall,#vcall{background:none}
+#list{gap:4px;background:radial-gradient(#d9d0c3 1.5px,transparent 1.5px) 0 0/22px 22px #efeae2}
+.m,.me{border-radius:8px;box-shadow:0 1px 1px #0002;padding:6px 10px;color:#111b21}
+.m{border-top-left-radius:0}
+.me{background:#d9fdd3;border-radius:8px;border-top-right-radius:0}
+.quote{border-color:#008069}
+#send,#emojis,#replybar,#wallbar{background:#f0f2f5}
+#emo,#attach{color:#54656f}
+#mic,#go2{background:#008069}
+#mic.rec{background:#e11d48}
+#call{background:#0b141a}
+</style>
+</head>
+<body>
+<div id="login">
+  <h2>Our Chat</h2>
+  <input id="email" type="email" placeholder="Email">
+  <input id="pass" type="password" placeholder="Password">
+  <button id="go">Sign in</button>
+  <div id="err"></div>
+</div>
+<div id="people" hidden><h2>Chats</h2></div>
+<div id="profile" hidden><h2>My profile</h2><div id="myav"></div>
+  <input id="myname" maxlength="30" placeholder="Your name">
+  <input id="avfile" type="file" accept="image/*" hidden>
+  <button id="avbtn">Change photo</button><button id="save">Save name</button><button id="done">Back</button>
+</div>
+<div id="chat" hidden>
+  <header><button type="button" id="back" aria-label="Back">←</button><span id="headav"></span><strong id="who"></strong><button type="button" id="acall" aria-label="Voice call"></button><button type="button" id="vcall" aria-label="Video call"></button><button type="button" id="wall" aria-label="Wallpaper">🎨</button></header>
+  <div id="wallbar" hidden><input id="wallfile" type="file" accept="image/*" hidden><button type="button" id="wallpick">Choose wallpaper</button><button type="button" id="wallreset">Remove</button></div>
+  <div id="list"></div>
+  <div id="emojis" hidden></div>
+  <div id="replybar" hidden><span id="replytext"></span><button type="button" id="noreply">Cancel</button></div>
+  <form id="send"><input id="file" type="file" accept="image/*,video/*" hidden><button type="button" id="attach" aria-label="Share photo or video">+</button><button type="button" id="emo" aria-label="Emoji">😊</button><input id="text" placeholder="Message" autocomplete="off" maxlength="2000"><button type="button" id="mic" aria-label="Record voice message"></button><button id="go2" aria-label="Send"></button></form>
+</div>
+
+<div id="call" hidden>
+  <video id="remote" autoplay playsinline></video><video id="local" autoplay playsinline muted></video>
+  <h2 id="cname"></h2><div id="cstatus"></div>
+  <div id="cbtns"><button id="accept">Accept</button><button id="mute">Mute</button><button id="hang">End</button></div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// Replace this with the config from your Firebase project
+firebase.initializeApp({
+  apiKey: "AIzaSyAae3TLWyRr9FUBYTR6FWtt9jQ2d6C_eTA",
+  authDomain: "chat-1638e.firebaseapp.com",
+  projectId: "chat-1638e",
+  appId: "1:984111126944:web:8e285a29056bff0f656cc5"
+});
+
+const auth = firebase.auth(), db = firebase.firestore();
+const $ = id => document.getElementById(id);
+let stop, col;
+
+// Names and User UIDs
+const ME = 'DeU7AEibAgdzpAFDpQ1yLJnfRej2';
+const FIRST = '6scqoLuUuKbRhlqD9zz0rBaXhe62';
+const NEW = 'C3d6sX7ZSTSoOzJTZW9u3NbTU5D3';
+const PEOPLE = { [ME]: 'landu', [FIRST]: 'jhandu', [NEW]: 'gandu' };
+
+// The first chat keeps its old messages; other chats get their own space
+function chatFor(a, b) {
+  if ([a, b].includes(ME) && [a, b].includes(FIRST)) return db.collection('messages');
+  return db.collection('chats').doc([a, b].sort().join('_')).collection('messages');
+}
+
+// From your free Cloudinary account
+const CLOUD_NAME = 'wuocmcaz';
+const UPLOAD_PRESET = 'Our chat';
+
+$('go').onclick = () => {
+  $('err').textContent = '';
+  auth.signInWithEmailAndPassword($('email').value.trim(), $('pass').value)
+    .catch(e => $('err').textContent = e.message);
+};
+
+function show(screen) {
+  for (const id of ['login', 'people', 'profile', 'chat']) $(id).hidden = id !== screen;
+}
+
+function closeChat() {
+  if (rec) { rec.discard = true; rec.stop(); }
+  setReply('');
+  if (stop) stop();
+  stop = col = null;
+  $('list').replaceChildren();
+  $('text').value = '';
+}
+
+let me, peer, profiles = {}, last = {}, watching = [], reply = '', rec = null;
+const summary = m => !m.url ? m.text : m.type.startsWith('audio') ? 'Voice message' : m.type.startsWith('video') ? 'Video' : 'Photo';
+const nameOf = uid => (profiles[uid] && profiles[uid].name) || PEOPLE[uid];
+
+function avatar(uid) {
+  const el = document.createElement('span');
+  el.className = 'av';
+  const url = profiles[uid] && profiles[uid].photo;
+  if (url && url.startsWith('https://res.cloudinary.com/')) el.style.backgroundImage = `url("${url}")`;
+  else el.textContent = nameOf(uid)[0];
+  return el;
+}
+
+function render() {
+  if (!me || !PEOPLE[me]) return;
+  const others = me === ME ? [FIRST, NEW] : [ME];
+  const rows = [...others, me].map(uid => {
+    const btn = document.createElement('button');
+    const row = document.createElement('span'), small = document.createElement('small');
+    row.className = 'row';
+    small.textContent = uid === me ? 'Name and photo' : last[uid] || 'No messages yet';
+    row.append(uid === me ? 'My profile' : nameOf(uid), small);
+    btn.append(avatar(uid), row);
+    btn.onclick = () => uid === me ? openProfile() : openChat(auth.currentUser, uid);
+    return btn;
+  });
+  $('people').replaceChildren($('people').firstElementChild, ...rows);
+  $('myav').replaceChildren(avatar(me));
+  if (peer) {
+    $('who').textContent = nameOf(peer);
+    $('headav').replaceChildren(avatar(peer));
+  }
+}
+
+function openProfile() {
+  $('myname').value = nameOf(me);
+  show('profile');
+}
+
+const saveProfile = data => db.collection('users').doc(me).set(data, { merge: true });
+
+$('save').onclick = () => {
+  const name = $('myname').value.trim();
+  if (name) saveProfile({ name }).then(() => show('people')).catch(e => alert(e.message));
+};
+$('done').onclick = () => show('people');
+$('avbtn').onclick = () => $('avfile').click();
+$('avfile').onchange = async () => {
+  const f = $('avfile').files[0];
+  $('avfile').value = '';
+  if (!f) return;
+  if (f.size > 10 * 1024 * 1024) return alert('Photo must be under 10 MB.');
+  $('avbtn').disabled = true;
+  try {
+    const body = new FormData();
+    body.append('file', f);
+    body.append('upload_preset', UPLOAD_PRESET);
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, { method: 'POST', body });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error ? out.error.message : 'Upload failed');
+    await saveProfile({ photo: out.secure_url });
+  } catch (e) { alert(e.message); }
+  $('avbtn').disabled = false;
+};
+
+// Wallpaper is saved only on this phone, separately for each chat
+const wallKey = () => 'wall_' + me + '_' + peer;
+function applyWall() {
+  let img = null;
+  try { img = localStorage.getItem(wallKey()); } catch (e) {}
+  $('list').style.background = img ? `url("${img}") center/cover` : '';
+}
+$('wall').onclick = () => $('wallbar').hidden = !$('wallbar').hidden;
+$('wallpick').onclick = () => $('wallfile').click();
+$('wallfile').onchange = async () => {
+  const f = $('wallfile').files[0];
+  $('wallfile').value = '';
+  if (!f) return;
+  try {
+    const bmp = await createImageBitmap(f);
+    const scale = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = bmp.width * scale;
+    c.height = bmp.height * scale;
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    localStorage.setItem(wallKey(), c.toDataURL('image/jpeg', 0.7));
+    applyWall();
+    $('wallbar').hidden = true;
+  } catch (e) { alert('Could not use this picture as wallpaper.'); }
+};
+$('wallreset').onclick = () => {
+  try { localStorage.removeItem(wallKey()); } catch (e) {}
+  applyWall();
+  $('wallbar').hidden = true;
+};
+
+auth.onAuthStateChanged(user => {
+  cleanup();
+  closeChat();
+  watching.forEach(off => off());
+  watching = [];
+  profiles = {};
+  last = {};
+  me = user && user.uid;
+  peer = null;
+  if (!user) return show('login');
+  show('people');
+  if (!PEOPLE[me]) return;
+  const visible = me === ME ? [ME, FIRST, NEW] : [me, ME];
+  watching = visible.map(uid => db.collection('users').doc(uid).onSnapshot(doc => {
+    profiles[uid] = doc.data();
+    render();
+  }, e => console.error(e)));
+  for (const uid of visible.filter(u => u !== me)) {
+    watching.push(chatFor(me, uid).orderBy('at', 'desc').limit(1).onSnapshot(snap => {
+      last[uid] = snap.empty ? '' : summary(snap.docs[0].data());
+      render();
+    }, e => console.error(e)));
+  }
+  for (const uid of visible.filter(u => u !== me)) watching.push(watchCall(uid));
+  render();
+});
+
+$('back').onclick = () => { closeChat(); peer = null; show('people'); };
+
+const node = (tag, cls, text) => {
+  const el = document.createElement(tag);
+  el.className = cls;
+  if (text) el.textContent = text;
+  return el;
+};
+
+function setReply(text) {
+  reply = text.slice(0, 80);
+  $('replytext').textContent = 'Replying to: ' + reply;
+  $('replybar').hidden = !reply;
+}
+$('noreply').onclick = () => setReply('');
+
+function openChat(user, other) {
+  closeChat();
+  col = chatFor(user.uid, other);
+  peer = other;
+  render();
+  applyWall();
+  $('wallbar').hidden = true;
+  show('chat');
+  stop = col.orderBy('at').limitToLast(100).onSnapshot(snap => {
+    let day = '';
+    const items = [];
+    for (const doc of snap.docs) {
+      const m = doc.data(), el = node('div', 'm' + (m.uid === user.uid ? ' me' : ''));
+      const when = m.at ? m.at.toDate() : new Date();
+      const d = when.toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
+      if (d !== day) items.push(node('div', 'day', day = d));
+      el.dataset.time = m.at ? when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Sending…';
+      if (m.reply) el.append(node('div', 'quote', m.reply));
+      if (m.url) {
+        const kind = m.type.split('/')[0];
+        const media = node(kind === 'video' ? 'video' : kind === 'audio' ? 'audio' : 'img', '');
+        media.src = m.url;
+        media.controls = true;
+        el.append(media);
+      } else el.append(node('div', '', m.text));
+      const rep = node('button', 'act', 'Reply');
+      rep.type = 'button';
+      rep.onclick = () => { setReply(summary(m)); $('text').focus(); };
+      el.append(rep);
+      if (m.uid === user.uid) {
+        const del = node('button', 'act', 'Delete for everyone');
+        del.type = 'button';
+        del.onclick = () => {
+          if (confirm('Delete this message for everyone?')) doc.ref.delete().catch(e => alert(e.message));
+        };
+        el.append(del);
+      }
+      el.onclick = () => el.classList.toggle('open');
+      items.push(el);
+    }
+    $('list').replaceChildren(...items);
+    $('list').scrollTop = $('list').scrollHeight;
+  }, e => alert(e.message));
+}
+
+function post(target, data) {
+  if (reply) data.reply = reply;
+  setReply('');
+  return target.add({ ...data, uid: auth.currentUser.uid, at: firebase.firestore.FieldValue.serverTimestamp() });
+}
+
+$('send').onsubmit = e => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (!text) return;
+  $('text').value = '';
+  post(col, { text }).catch(err => alert(err.message));
+};
+
+async function sendFile(target, file, type) {
+  if (file.size > (type.startsWith('image') ? 10 : 100) * 1024 * 1024) return alert('Photos must be under 10 MB, videos under 100 MB.');
+  $('attach').disabled = $('mic').disabled = true;
+  try {
+    const body = new FormData();
+    body.append('file', file);
+    body.append('upload_preset', UPLOAD_PRESET);
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/auto/upload`, { method: 'POST', body });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error ? out.error.message : 'Upload failed');
+    await post(target, { url: out.secure_url, type });
+  } catch (e) { alert(e.message); }
+  $('attach').disabled = $('mic').disabled = false;
+}
+
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  $('file').value = '';
+  if (f && /^(image|video)\//.test(f.type)) sendFile(col, f, f.type);
+};
+
+// Tap once to record, tap again to send
+$('mic').onclick = async () => {
+  if (rec) return rec.stop();
+  const target = col;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (target !== col || rec) return stream.getTracks().forEach(t => t.stop());
+    const r = rec = new MediaRecorder(stream), parts = [];
+    r.ondataavailable = e => parts.push(e.data);
+    r.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      rec = null;
+      $('mic').classList.remove('rec');
+      const type = r.mimeType.startsWith('audio/mp4') ? 'audio/mp4' : 'audio/webm';
+      if (!r.discard) sendFile(target, new Blob(parts, { type }), type);
+    };
+    r.start();
+    $('mic').classList.add('rec');
+  } catch (e) { alert('Please allow the microphone to send voice messages.'); }
+};
+
+let call = null;
+const callRef = other => db.collection('calls').doc([me, other].sort().join('_'));
+const status = text => $('cstatus').textContent = text;
+
+function ring() {
+  if (navigator.vibrate) navigator.vibrate([500, 300, 500]);
+  try {
+    const a = ring.audio || (ring.audio = new AudioContext()), o = a.createOscillator();
+    a.resume();
+    o.frequency.value = 660;
+    o.connect(a.destination);
+    o.start();
+    o.stop(a.currentTime + 0.6);
+  } catch (e) {}
+}
+
+function showCall(c, text) {
+  call = c;
+  $('cname').textContent = nameOf(c.other);
+  status(text);
+  $('accept').hidden = !c.incoming;
+  $('mute').textContent = 'Mute';
+  $('local').hidden = !c.video;
+  $('call').hidden = false;
+  c.timer = setTimeout(hangup, 45000);
+}
+
+function cleanup() {
+  const c = call;
+  if (!c) return;
+  call = null;
+  clearTimeout(c.timer);
+  clearInterval(c.bell);
+  if (c.stream) c.stream.getTracks().forEach(t => t.stop());
+  if (c.pc) c.pc.close();
+  $('remote').srcObject = $('local').srcObject = null;
+  $('call').hidden = true;
+}
+
+function hangup() {
+  const c = call;
+  cleanup();
+  if (c && (c.sent || c.incoming)) c.ref.delete().catch(() => {});
+}
+
+async function connect(c) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: c.video });
+  if (call !== c) { stream.getTracks().forEach(t => t.stop()); throw new Error('ended'); }
+  c.stream = stream;
+  $('local').srcObject = stream;
+  const pc = c.pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  pc.ontrack = e => $('remote').srcObject = e.streams[0];
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') { clearTimeout(c.timer); status('Connected'); }
+    if (pc.connectionState === 'failed') status('Could not connect. Try Wi-Fi.');
+  };
+  return pc;
+}
+
+// Wait for the network addresses before sending the offer or answer
+const gathered = pc => new Promise(done => {
+  if (pc.iceGatheringState === 'complete') return done();
+  pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && done();
+  setTimeout(done, 4000);
+});
+
+function failed(c, e) {
+  if (call !== c) return;
+  hangup();
+  alert('Call failed: ' + e.message);
+}
+
+async function startCall(video) {
+  if (call) return;
+  const c = { other: peer, video, ref: callRef(peer) };
+  showCall(c, 'Calling…');
+  try {
+    const pc = await connect(c);
+    await pc.setLocalDescription(await pc.createOffer());
+    await gathered(pc);
+    if (call !== c) return;
+    c.sent = true;
+    await c.ref.set({ from: me, video, offer: JSON.stringify(pc.localDescription), at: Date.now() });
+  } catch (e) { failed(c, e); }
+}
+
+$('accept').onclick = async () => {
+  const c = call;
+  clearInterval(c.bell);
+  $('accept').hidden = true;
+  status('Connecting…');
+  try {
+    const pc = await connect(c);
+    await pc.setRemoteDescription(JSON.parse(c.offer));
+    await pc.setLocalDescription(await pc.createAnswer());
+    await gathered(pc);
+    if (call === c) await c.ref.update({ answer: JSON.stringify(pc.localDescription) });
+  } catch (e) { failed(c, e); }
+};
+
+function watchCall(other) {
+  return callRef(other).onSnapshot(doc => {
+    const d = doc.data();
+    const mine = call && call.other === other;
+    if (!d) {
+      if (mine && (call.sent || call.incoming)) cleanup();
+    } else if (d.from !== me && !d.answer && !call && Math.abs(Date.now() - d.at) < 120000) {
+      const c = { other, video: d.video, offer: d.offer, ref: doc.ref, incoming: true };
+      showCall(c, d.video ? 'Incoming video call' : 'Incoming voice call');
+      ring();
+      c.bell = setInterval(ring, 1600);
+    } else if (d.from === me && d.answer && mine && call.pc && !call.pc.remoteDescription) {
+      status('Connecting…');
+      call.pc.setRemoteDescription(JSON.parse(d.answer)).catch(e => console.error(e));
+    }
+  }, e => console.error(e));
+}
+
+$('hang').onclick = hangup;
+$('acall').onclick = () => startCall(false);
+$('vcall').onclick = () => startCall(true);
+$('mute').onclick = () => {
+  const track = call && call.stream && call.stream.getAudioTracks()[0];
+  if (!track) return;
+  track.enabled = !track.enabled;
+  $('mute').textContent = track.enabled ? 'Mute' : 'Unmute';
+};
+
+const icons = {
+  acall: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>',
+  vcall: '<rect x="3" y="6" width="12" height="12" rx="3"/><path d="M15 10l6-3v10l-6-3"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  wall: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="M5 18l5-5 3 3 3-4 4 5"/>',
+  emo: '<circle cx="12" cy="12" r="9"/><path d="M8 14q4 4 8 0M9 9v1M15 9v1"/>',
+  attach: '<path d="M20 11l-8 8a5 5 0 01-7-7l9-9a3.5 3.5 0 015 5l-9 9a2 2 0 01-3-3l8-8"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
+  go2: '<path d="M4 4l17 8-17 8 3-8zM7 12h8"/>'
+};
+for (const [id, d] of Object.entries(icons)) $(id).innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+
+for (const c of '😀 😂 🤣 😊 😍 😘 😜 😎 🤔 😴 😢 😭 😡 😱 🥳 🤗 👍 👎 👌 🙏 👏 💪 🤝 👋 ❤️ 💔 💯 🔥 🎉 🎂 🌹 ☕'.split(' ')) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = c;
+  b.onclick = () => {
+    const t = $('text');
+    if (t.value.length + c.length <= 2000) t.setRangeText(c, t.selectionStart, t.selectionEnd, 'end');
+  };
+  $('emojis').append(b);
+}
+$('emo').onclick = () => $('emojis').hidden = !$('emojis').hidden;
+</script>
+</body>
+</html>
