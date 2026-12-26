@@ -117,7 +117,7 @@ header{background:#008069;font-size:1.1rem;gap:8px}
 </div>
 <div id="chat" hidden>
   <header><button type="button" id="back" aria-label="Back">←</button><span id="headav"></span><span class="whobox"><strong id="who"></strong><small id="seen"></small></span><button type="button" id="acall" aria-label="Voice call"></button><button type="button" id="vcall" aria-label="Video call"></button><button type="button" id="wall" aria-label="Wallpaper">🎨</button></header>
-  <div id="wallbar" hidden><input id="wallfile" type="file" accept="image/*" hidden><button type="button" id="wallpick">Choose wallpaper</button><button type="button" id="wallreset">Remove</button></div>
+  <div id="wallbar" hidden><input id="wallfile" type="file" accept="image/*" hidden><button type="button" id="wallpick">Choose wallpaper</button><button type="button" id="wallreset">Remove</button><button type="button" id="clearchat">Delete chat</button></div>
   <div id="list"></div>
   <div id="emojis" hidden></div>
   <div id="replybar" hidden><span id="replytext"></span><button type="button" id="noreply">Cancel</button></div>
@@ -203,7 +203,7 @@ function render() {
     const btn = document.createElement('button');
     const row = document.createElement('span'), small = document.createElement('small');
     row.className = 'row';
-    small.textContent = uid === me ? 'Name and photo' : last[uid] || 'No messages yet';
+    small.textContent = uid === me ? 'Name and photo' : (lastAt[uid] > cleared(uid) && last[uid]) || 'No messages yet';
     row.append(uid === me ? 'My profile' : nameOf(uid), small);
     btn.append(avatar(uid), row);
     btn.onclick = () => uid === me ? openProfile() : openChat(auth.currentUser, uid);
@@ -307,19 +307,38 @@ auth.onAuthStateChanged(user => {
     watching.push(chatFor(me, uid).orderBy('at', 'desc').limit(1).onSnapshot(snap => {
       last[uid] = snap.empty ? '' : summary(snap.docs[0].data());
       const m = !snap.empty && snap.docs[0].data();
+      lastAt[uid] = m && m.at ? m.at.toMillis() : Date.now();
       if (m && m.uid === uid) mark(uid, 'delivered', m.at);
       render();
     }, e => console.error(e)));
   }
   for (const uid of visible.filter(u => u !== me)) watching.push(watchCall(uid));
   for (const uid of visible.filter(u => u !== me)) {
+    let first = true;
     watching.push(statusRef(uid).onSnapshot(doc => {
-      info[uid] = (doc.data() || {})[uid];
+      const data = doc.data({ serverTimestamps: 'estimate' }) || {};
+      const typed = data[uid] && data[uid].typing;
+      if (!first && typed && typed !== (info[uid] && info[uid].typing)) {
+        typingUntil[uid] = Date.now() + 5000;
+        setTimeout(paint, 5100);
+      }
+      if (typed === 0) typingUntil[uid] = 0;
+      first = false;
+      const before = cleared(uid);
+      info[uid] = data[uid];
+      mine[uid] = data[me];
+      if (cleared(uid) !== before) {
+        render();
+        if (peer === uid && !$('chat').hidden) openChat(auth.currentUser, uid);
+      }
       paint();
     }, e => console.error(e)));
   }
   info = {};
   marked = {};
+  mine = {};
+  typingUntil = {};
+  lastAt = {};
   beat();
   if ('Notification' in window && Notification.permission === 'granted') savePush().catch(e => console.error(e));
   render();
@@ -355,6 +374,8 @@ function openChat(user, other) {
     let day = '';
     const items = [];
     for (const doc of snap.docs) {
+      const sent = doc.data().at;
+      if (sent && sent.toMillis() <= cleared(other)) continue;
       const m = doc.data(), el = node('div', 'm' + (m.uid === user.uid ? ' me' : ''));
       const when = m.at ? m.at.toDate() : new Date();
       const d = when.toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
@@ -409,6 +430,8 @@ $('send').onsubmit = e => {
   const text = $('text').value.trim();
   if (!text) return;
   $('text').value = '';
+  lastTyped = 0;
+  saveStatus(peer, { typing: 0 });
   post(col, { text }).catch(err => alert(err.message));
 };
 
@@ -585,7 +608,21 @@ $('mute').onclick = () => {
   $('mute').textContent = track.enabled ? 'Mute' : 'Unmute';
 };
 
-let info = {}, marked = {};
+let info = {}, marked = {}, mine = {}, typingUntil = {}, lastAt = {}, lastTyped = 0;
+const cleared = uid => mine[uid] && mine[uid].cleared ? mine[uid].cleared.toMillis() : 0;
+
+$('text').addEventListener('input', () => {
+  if (!peer || Date.now() - lastTyped < 2500) return;
+  lastTyped = Date.now();
+  saveStatus(peer, { typing: lastTyped });
+});
+
+// Hides the old messages for me only
+$('clearchat').onclick = () => {
+  if (!peer || !confirm('Delete this chat from your side? The other person will still have it.')) return;
+  saveStatus(peer, { cleared: stamp() });
+  $('wallbar').hidden = true;
+};
 const statusRef = other => db.collection('status').doc([me, other].sort().join('_'));
 const contacts = () => me === ME ? [FIRST, NEW] : PEOPLE[me] ? [ME] : [];
 const stamp = () => firebase.firestore.FieldValue.serverTimestamp();
@@ -620,7 +657,7 @@ function paint() {
     const d = i.seen.toDate();
     text = i.online && Date.now() - d < 150000 ? 'online' : 'last seen ' + d.toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
   }
-  $('seen').textContent = text;
+  $('seen').textContent = Date.now() < (typingUntil[peer] || 0) ? 'typing…' : text;
 }
 
 let latest = null;
