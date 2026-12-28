@@ -127,6 +127,27 @@ header{background:#008069;font-size:1.1rem;gap:8px}
 .card .danger{background:#fff;color:#d11a3a;border:1px solid #f3b4bf}
 .keep{display:flex;gap:8px;align-items:center;justify-content:center}
 .keep input{width:18px;height:18px}
+#people{overflow:hidden}
+#people h2{background:#fff;color:#008069;padding:14px 16px 8px;font-size:1.6rem;gap:8px}
+#people h2 button{background:#f0f2f5;color:#111b21}
+#people h2 button.on{background:#d9fdd3;color:#008069}
+#search{margin:4px 16px 8px;background:#f0f2f5;border:0;flex-shrink:0}
+#plist{flex:1;overflow-y:auto;display:flex;flex-direction:column}
+#plist>*{flex-shrink:0}
+#people #plist .rowbtn{border:0;padding:10px 16px}
+#plist .row{flex:1;text-align:left}
+#plist .av{width:52px;height:52px}
+.side{display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:.72rem;color:#667781;flex:none}
+.side.new{color:#128c4a}
+.side .badge{margin:0}
+#plist #stories{border:0;flex-direction:column}
+#plist #stories button{flex-direction:row;width:auto;gap:14px;font-size:1.05rem;padding:8px 6px}
+.empty{padding:24px;text-align:center;color:#667781}
+#tabs{display:flex;border-top:1px solid #e9edef;background:#fff}
+#people #tabs button{flex:1;margin:0;padding:8px 0;background:none;border:0;color:#54656f;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:.75rem}
+#people #tabs button span{padding:3px 18px;border-radius:999px}
+#people #tabs button.active{color:#111b21}
+#people #tabs button.active span{background:#d9fdd3}
 </style>
 </head>
 <body>
@@ -140,12 +161,16 @@ header{background:#008069;font-size:1.1rem;gap:8px}
   <button type="button" id="join">Create account</button>
   <div id="err"></div>
 </div>
-<div id="people" hidden><h2>Chats</h2></div>
+<div id="people" hidden><h2>Our Chat</h2>
+  <input id="search" placeholder="Search" autocomplete="off">
+  <div id="plist"></div>
+  <nav id="tabs"></nav>
+</div>
 <div id="profile" hidden><h2>Profile</h2><div id="myav"></div>
   <input id="avfile" type="file" accept="image/*" hidden>
   <div class="card"><label for="myname">Your name</label><input id="myname" maxlength="30">
     <button id="save">Save name</button><button id="avbtn" class="plain">Change photo</button></div>
-  <div class="card"><button id="done" class="plain">Back to chats</button><button type="button" id="logout" class="danger">Log out</button></div>
+  <div class="card"><button type="button" id="logins" class="plain">Login activity</button><button id="done" class="plain">Back to chats</button><button type="button" id="logout" class="danger">Log out</button></div>
 </div>
 <div id="storyview" class="sheet" hidden></div>
 <input id="storyfile" type="file" accept="image/*,video/*" hidden>
@@ -236,29 +261,71 @@ function avatar(uid) {
   return el;
 }
 
+let tab = 'chats';
+const TABS = {
+  chats: ['Chats', '<path d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5"/>'],
+  updates: ['Updates', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/>'],
+  calls: ['Calls', '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>'],
+  you: ['You', '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 15-5 16 0"/>']
+};
+function when(ms) {
+  const d = new Date(ms), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
+  if (!days) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return days === 1 ? 'Yesterday' : d.toLocaleDateString([], { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+function personRow(uid, preview, time, unread) {
+  const btn = button('', () => openChat(auth.currentUser, uid));
+  btn.className = 'rowbtn';
+  const row = node('span', 'row' + (unread ? ' new' : ''), nameOf(uid));
+  row.append(node('small', '', preview));
+  const side = node('span', 'side' + (unread ? ' new' : ''), time);
+  if (unread) side.append(node('span', 'badge', unread >= 30 ? '30+' : String(unread)));
+  btn.append(avatar(uid), row, side);
+  btn.oncontextmenu = e => { e.preventDefault(); personMenu(uid); };
+  return btn;
+}
+function chatRows() {
+  const query = $('search').value.trim().toLowerCase();
+  return contacts()
+    .filter(uid => nameOf(uid).toLowerCase().includes(query))
+    .sort((a, b) => (lastAt[b] || 0) - (lastAt[a] || 0))
+    .map(uid => {
+      const m = lastAt[uid] > cleared(uid) && recent[uid] && recent[uid][0];
+      const upTo = Math.max(cleared(uid), mine[uid] && mine[uid].read ? mine[uid].read.toMillis() : 0);
+      const unread = (recent[uid] || []).filter(x => x.uid === uid && x.at && x.at.toMillis() > upTo).length;
+      let preview = m ? last[uid] : 'No messages yet';
+      if (m && m.uid === me) {
+        const read = info[uid] && info[uid].read;
+        preview = (read && m.at && read.toMillis() >= m.at.toMillis() ? '✓✓ Seen · ' : '✓ ') + preview;
+      }
+      return personRow(uid, preview, m && m.at ? when(m.at.toMillis()) : '', unread);
+    });
+}
+function callRows() {
+  const calls = contacts()
+    .flatMap(uid => (recent[uid] || []).filter(m => m.call && m.at && m.at.toMillis() > cleared(uid)).map(m => ({ uid, m })))
+    .sort((a, b) => b.m.at.toMillis() - a.m.at.toMillis())
+    .map(({ uid, m }) => personRow(uid, m.uid === me ? `No answer (${m.call})` : m.text, when(m.at.toMillis()), 0));
+  return calls.length ? calls : [node('p', 'empty', 'No missed calls')];
+}
+function renderTabs() {
+  $('tabs').replaceChildren(...Object.entries(TABS).map(([key, [label, icon]]) => {
+    const b = button('', () => {
+      if (key === 'you') return openProfile();
+      tab = key;
+      render();
+    });
+    b.className = key === tab ? 'active' : '';
+    b.innerHTML = `<span><svg viewBox="0 0 24 24">${icon}</svg></span>${label}`;
+    return b;
+  }));
+}
+
 function render() {
   if (!me || !PEOPLE[me]) return;
-  const others = contacts();
-  const rows = [...others, me].map(uid => {
-    const btn = document.createElement('button');
-    const row = document.createElement('span'), small = document.createElement('small');
-    row.className = 'row';
-    small.textContent = uid === me ? 'Name and photo' : (lastAt[uid] > cleared(uid) && last[uid]) || 'No messages yet';
-    row.append(uid === me ? 'My profile' : nameOf(uid), small);
-    btn.append(avatar(uid), row);
-    const seenUpTo = Math.max(cleared(uid), mine[uid] && mine[uid].read ? mine[uid].read.toMillis() : 0);
-    const unread = (recent[uid] || []).filter(m => m.uid === uid && m.at && m.at.toMillis() > seenUpTo).length;
-    if (unread) {
-      const badge = document.createElement('span');
-      badge.className = 'badge';
-      badge.textContent = unread >= 30 ? '30+' : unread;
-      row.classList.add('new');
-      btn.append(badge);
-    }
-    btn.onclick = () => uid === me ? openProfile() : openChat(auth.currentUser, uid);
-    if (uid !== me) btn.oncontextmenu = e => { e.preventDefault(); personMenu(uid); };
-    return btn;
-  });
+  renderTabs();
+  $('search').hidden = tab !== 'chats';
+  const rows = tab === 'updates' ? [storyRow()] : tab === 'calls' ? callRows() : chatRows();
   if ('Notification' in window && 'serviceWorker' in navigator) {
     let bell = $('bell');
     if (!bell) {
@@ -271,7 +338,7 @@ function render() {
     bell.className = Notification.permission === 'granted' ? 'on' : '';
   }
   rows.unshift(...requestRows());
-  $('people').replaceChildren($('people').firstElementChild, storyRow(), ...rows);
+  $('plist').replaceChildren(...rows);
   $('myav').replaceChildren(avatar(me));
   if (peer) {
     $('who').textContent = nameOf(peer);
@@ -363,7 +430,8 @@ function waiting(text) {
   note.style.padding = '0 16px';
   out.textContent = 'Sign out';
   out.onclick = () => auth.signOut();
-  $('people').replaceChildren($('people').firstElementChild, note, out);
+  $('plist').replaceChildren(note, out);
+  $('tabs').replaceChildren();
 }
 
 $('logout').onclick = async () => {
@@ -460,6 +528,34 @@ function personMenu(uid) {
   sheet(...items, button('Cancel', closeSheet));
 }
 
+function deviceName() {
+  const ua = navigator.userAgent;
+  const os = /Android/.test(ua) ? 'Android phone' : /iPhone|iPad/.test(ua) ? 'iPhone or iPad' : /Windows/.test(ua) ? 'Windows computer' : /Mac/.test(ua) ? 'Mac' : 'Other device';
+  const browser = /Edg/.test(ua) ? 'Edge' : /Firefox/.test(ua) ? 'Firefox' : /Chrome/.test(ua) ? 'Chrome' : 'Safari';
+  return `${os}, ${browser}`;
+}
+function saveLogin() {
+  let id;
+  try { id = localStorage.getItem('device'); } catch (e) {}
+  if (!id) id = Math.random().toString(36).slice(2, 10);
+  try { localStorage.setItem('device', id); } catch (e) {}
+  db.collection('logins').doc(me).set({ [id]: { device: deviceName(), at: Date.now() } }, { merge: true }).catch(e => console.error(e));
+}
+$('logins').onclick = async () => {
+  const items = ['Login activity'];
+  try {
+    for (const uid of me === ME ? [me, ...contacts()] : [me]) {
+      const data = (await db.collection('logins').doc(uid).get()).data() || {};
+      items.push(node('h3', '', nameOf(uid)));
+      const list = Object.values(data).sort((a, b) => b.at - a.at);
+      for (const d of list) items.push(node('div', '', `${d.device} · ${new Date(d.at).toLocaleString()}`));
+      if (!list.length) items.push(node('div', '', 'No record yet'));
+    }
+  } catch (e) { return alert(e.message); }
+  sheet(...items, button('Close', closeSheet));
+};
+$('search').oninput = () => render();
+
 function startSession() {
   watching.forEach(off => off());
   const visible = [me, ...contacts()];
@@ -507,6 +603,8 @@ function startSession() {
   typingUntil = {};
   lastAt = {};
   beat();
+  saveLogin();
+  tab = 'chats';
   stories = {};
   watching.push(db.collection('stories').doc(me).onSnapshot(d => { stories[me] = d.data(); render(); }, e => console.error(e)));
   watching.push(db.collection('stories').where('to', 'array-contains', me).onSnapshot(snap => {
