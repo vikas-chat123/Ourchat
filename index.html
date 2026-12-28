@@ -114,7 +114,9 @@ header{background:#008069;font-size:1.1rem;gap:8px}
   <h2>Our Chat</h2>
   <input id="email" type="email" placeholder="Email">
   <input id="pass" type="password" placeholder="Password">
+  <input id="newname" placeholder="Your name" maxlength="30" hidden>
   <button id="go">Sign in</button>
+  <button type="button" id="join">Create account</button>
   <div id="err"></div>
 </div>
 <div id="people" hidden><h2>Chats</h2></div>
@@ -194,6 +196,7 @@ function closeChat() {
 
 let me, peer, profiles = {}, last = {}, watching = [], reply = '', rec = null;
 const summary = m => !m.url ? m.text : m.type.startsWith('audio') ? 'Voice message' : m.type.startsWith('video') ? 'Video' : 'Photo';
+const contacts = () => me === ME ? Object.keys(PEOPLE).filter(u => u !== ME) : PEOPLE[me] ? [ME] : [];
 const nameOf = uid => (profiles[uid] && profiles[uid].name) || PEOPLE[uid];
 
 function avatar(uid) {
@@ -210,7 +213,7 @@ function avatar(uid) {
 
 function render() {
   if (!me || !PEOPLE[me]) return;
-  const others = me === ME ? [FIRST, NEW] : [ME];
+  const others = contacts();
   const rows = [...others, me].map(uid => {
     const btn = document.createElement('button');
     const row = document.createElement('span'), small = document.createElement('small');
@@ -237,6 +240,7 @@ function render() {
     bell.onclick = enablePush;
     rows.push(bell);
   }
+  rows.unshift(...requestRows());
   $('people').replaceChildren($('people').firstElementChild, ...rows);
   $('myav').replaceChildren(avatar(me));
   if (peer) {
@@ -307,19 +311,32 @@ $('wallreset').onclick = () => {
   $('wallbar').hidden = true;
 };
 
-auth.onAuthStateChanged(user => {
-  cleanup();
-  closeChat();
+let gate = null, pending = [], pendingName = '';
+
+$('join').onclick = () => {
+  if ($('newname').hidden) {
+    $('newname').hidden = false;
+    $('err').textContent = 'Enter your name, email and a new password, then tap Create account again.';
+    return;
+  }
+  pendingName = $('newname').value.trim();
+  if (!pendingName) return $('err').textContent = 'Enter your name.';
+  auth.createUserWithEmailAndPassword($('email').value.trim(), $('pass').value)
+    .catch(e => $('err').textContent = e.message);
+};
+
+function waiting(text) {
+  const note = document.createElement('p'), out = document.createElement('button');
+  note.textContent = text;
+  note.style.padding = '0 16px';
+  out.textContent = 'Sign out';
+  out.onclick = () => auth.signOut();
+  $('people').replaceChildren($('people').firstElementChild, note, out);
+}
+
+function startSession() {
   watching.forEach(off => off());
-  watching = [];
-  profiles = {};
-  last = {};
-  me = user && user.uid;
-  peer = null;
-  if (!user) return show('login');
-  show('people');
-  if (!PEOPLE[me]) return;
-  const visible = me === ME ? [ME, FIRST, NEW] : [me, ME];
+  const visible = [me, ...contacts()];
   watching = visible.map(uid => db.collection('users').doc(uid).onSnapshot(doc => {
     profiles[uid] = doc.data();
     render();
@@ -366,6 +383,76 @@ auth.onAuthStateChanged(user => {
   beat();
   if ('Notification' in window && Notification.permission === 'granted') savePush().catch(e => console.error(e));
   render();
+}
+
+// The owner approves or rejects people who asked to join
+function requestRows() {
+  if (me !== ME) return [];
+  return pending.map(({ id, name, email }) => {
+    const row = document.createElement('button');
+    row.textContent = `New request: ${name} (${email}). Tap to answer`;
+    row.onclick = () => {
+      const ok = confirm(`Approve ${name} (${email})?\nOK = approve, Cancel = more choices`);
+      if (!ok && !confirm('Reject this request?')) return;
+      db.collection('contacts').doc(id).update(ok ? { approved: true } : { rejected: true }).catch(e => alert(e.message));
+    };
+    return row;
+  });
+}
+
+auth.onAuthStateChanged(user => {
+  cleanup();
+  closeChat();
+  watching.forEach(off => off());
+  watching = [];
+  if (gate) gate();
+  gate = null;
+  for (const uid of Object.keys(PEOPLE)) if (![ME, FIRST, NEW].includes(uid)) delete PEOPLE[uid];
+  pending = [];
+  profiles = {};
+  last = {};
+  me = user && user.uid;
+  peer = null;
+  if (!user) return show('login');
+  show('people');
+  if (me === ME) {
+    let known = null;
+    gate = db.collection('contacts').onSnapshot(snap => {
+      pending = [];
+      snap.forEach(doc => {
+        const c = doc.data();
+        if ([ME, FIRST, NEW].includes(doc.id)) return;
+        if (c.approved) PEOPLE[doc.id] = c.name;
+        else {
+          delete PEOPLE[doc.id];
+          if (!c.rejected) pending.push({ id: doc.id, ...c });
+        }
+      });
+      const now = contacts().join();
+      if (now !== known) { known = now; startSession(); } else render();
+    }, e => { console.error(e); startSession(); });
+  } else if (PEOPLE[me]) startSession();
+  else {
+    waiting('Checking your account…');
+    gate = db.collection('contacts').doc(me).onSnapshot(doc => {
+      const c = doc.data();
+      if (!c) {
+        if (doc.metadata.fromCache) return;
+        const name = (pendingName || user.email.split('@')[0]).slice(0, 30);
+        doc.ref.set({ name, email: user.email, approved: false }).catch(e => waiting(e.message));
+      } else if (c.approved) {
+        PEOPLE[me] = c.name;
+        startSession();
+      } else {
+        watching.forEach(off => off());
+        watching = [];
+        delete PEOPLE[me];
+        closeChat();
+        show('people');
+        waiting(c.rejected ? 'Your request was not approved.' : 'Request sent. Wait for approval.');
+      }
+    }, e => waiting(e.message));
+  }
 });
 
 $('back').onclick = () => { closeChat(); peer = null; show('people'); };
@@ -651,7 +738,7 @@ $('clearchat').onclick = () => {
   $('wallbar').hidden = true;
 };
 const statusRef = other => db.collection('status').doc([me, other].sort().join('_'));
-const contacts = () => me === ME ? [FIRST, NEW] : PEOPLE[me] ? [ME] : [];
+
 const stamp = () => firebase.firestore.FieldValue.serverTimestamp();
 const saveStatus = (other, data) => statusRef(other).set({ [me]: data }, { merge: true }).catch(e => console.error(e));
 
