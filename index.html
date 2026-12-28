@@ -179,6 +179,9 @@ input{font-size:.95rem}
 .tcard{border-left:3px solid #008069;padding-left:8px;min-width:200px}
 .tcard button{padding:5px 14px;margin:6px 6px 0 0;font-size:.85rem}
 .sheet input,.sheet select{width:100%;max-width:320px;color:#111b21;background:#fff;padding:12px;border-radius:12px}
+#cclang{position:relative;z-index:2;padding:8px 12px;border-radius:999px;border:0}
+#cctext{position:absolute;left:12px;right:12px;bottom:110px;z-index:2;background:#000b;padding:10px;border-radius:12px;font-size:1.05rem}
+#cbtns{flex-wrap:wrap;justify-content:center;padding:0 8px}
 </style>
 </head>
 <body>
@@ -222,8 +225,8 @@ input{font-size:.95rem}
 <div id="zoom" hidden><img id="zoomimg" alt="Profile photo"></div>
 <div id="call" hidden>
   <video id="remote" autoplay playsinline></video><video id="local" autoplay playsinline muted></video>
-  <h2 id="cname"></h2><div id="cstatus"></div>
-  <div id="cbtns"><button id="accept">Accept</button><button id="mute">Mute</button><button id="hang">End</button></div>
+  <h2 id="cname"></h2><select id="cclang" aria-label="My language"><option value="hi-IN">I speak Hindi</option><option value="pa-IN">I speak Punjabi</option><option value="en-IN">I speak English</option></select><div id="cctext" hidden></div><div id="cstatus"></div>
+  <div id="cbtns"><button id="accept">Accept</button><button id="ccbtn">Captions</button><button id="mute">Mute</button><button id="hang">End</button></div>
 </div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
@@ -621,7 +624,9 @@ $('aiform').onsubmit = async e => {
   try {
     const idToken = await auth.currentUser.getIdToken();
     const res = await fetch(PUSH_URL, { method: 'POST', body: JSON.stringify({ idToken, type: 'ai', history }) });
-    const out = JSON.parse(await res.text());
+    const body = await res.text();
+    if (!body.startsWith('{')) throw new Error('Apps Script is not updated: ' + body.slice(0, 40));
+    const out = JSON.parse(body);
     if (!out.answer) throw new Error(out.error);
     wait.textContent = out.answer;
     aiHistory = [...history, { role: 'model', parts: [{ text: out.answer }] }];
@@ -953,6 +958,7 @@ function cleanup() {
   if (c.stream) c.stream.getTracks().forEach(t => t.stop());
   if (c.pc) c.pc.close();
   $('remote').srcObject = $('local').srcObject = null;
+  stopCaptions();
   $('call').hidden = true;
   $('call').classList.remove('swap');
 }
@@ -971,6 +977,8 @@ async function connect(c) {
   $('local').srcObject = stream;
   const pc = c.pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  c.cc = pc.createDataChannel('cc', { negotiated: true, id: 0 });
+  c.cc.onmessage = e => showCaption(c, JSON.parse(e.data));
   pc.ontrack = e => $('remote').srcObject = e.streams[0];
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected') { clearTimeout(c.timer); status('Connected'); }
@@ -1320,6 +1328,58 @@ $('cardbtn').onclick = () => {
       .then(closeSheet).catch(e => alert(e.message));
   }), button('Cancel', closeSheet));
 };
+
+// ---------- Live translated captions ----------
+let listener = null, captionTimer;
+async function showCaption(c, msg) {
+  const to = $('cclang').value.split('-')[0];
+  let text = String(msg.text).slice(0, 300);
+  if (msg.lang !== to) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch(PUSH_URL, { method: 'POST', body: JSON.stringify({ idToken, type: 'translate', text, from: msg.lang, to }) });
+      text = JSON.parse(await res.text()).answer || text;
+    } catch (e) { console.error(e); }
+  }
+  if (call !== c) return;
+  $('cctext').textContent = text;
+  $('cctext').hidden = false;
+  clearTimeout(captionTimer);
+  captionTimer = setTimeout(() => $('cctext').hidden = true, 7000);
+}
+function stopCaptions() {
+  const old = listener;
+  listener = null;
+  if (old) old.stop();
+  $('cctext').hidden = true;
+  $('ccbtn').textContent = 'Captions';
+}
+// Sends what I say to the other person, who reads it in their language
+$('ccbtn').onclick = () => {
+  if (listener) return stopCaptions();
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Speech) return alert('Captions need Chrome.');
+  if (!confirm('Your speech will be sent to Google to make captions. Turn on?')) return;
+  const rec = listener = new Speech();
+  rec.continuous = true;
+  rec.lang = $('cclang').value;
+  rec.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const c = call;
+      if (e.results[i].isFinal && c && c.cc && c.cc.readyState === 'open') c.cc.send(JSON.stringify({ text: e.results[i][0].transcript, lang: rec.lang.split('-')[0] }));
+    }
+  };
+  rec.onerror = e => {
+    if (['not-allowed', 'audio-capture', 'service-not-allowed', 'language-not-supported'].includes(e.error)) {
+      stopCaptions();
+      alert('This device could not caption during a call: ' + e.error);
+    }
+  };
+  rec.onend = () => { if (listener === rec) setTimeout(() => { if (listener === rec) rec.start(); }, 400); };
+  rec.start();
+  $('ccbtn').textContent = 'Stop captions';
+};
+$('cclang').onchange = stopCaptions;
 
 const icons = {
   acall: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>',
