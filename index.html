@@ -226,7 +226,7 @@ input{font-size:.95rem}
 <div id="call" hidden>
   <video id="remote" autoplay playsinline></video><video id="local" autoplay playsinline muted></video>
   <h2 id="cname"></h2><select id="cclang" aria-label="My language"><option value="hi-IN">I speak Hindi</option><option value="pa-IN">I speak Punjabi</option><option value="en-IN">I speak English</option></select><div id="cctext" hidden></div><div id="cstatus"></div>
-  <div id="cbtns"><button id="accept">Accept</button><button id="ccbtn">Captions</button><button id="mute">Mute</button><button id="hang">End</button></div>
+  <div id="cbtns"><button id="accept">Accept</button><button id="ccbtn">Tap to speak</button><button id="mute">Mute</button><button id="hang">End</button></div>
 </div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
@@ -1350,43 +1350,52 @@ async function showCaption(c, msg) {
 function stopCaptions() {
   const old = listener;
   listener = null;
-  if (old) old.stop();
+  if (old) old.abort();
   $('cctext').hidden = true;
-  $('ccbtn').textContent = 'Captions';
+  $('ccbtn').textContent = 'Tap to speak';
 }
-// Sends what I say to the other person, who reads it in their language
-$('ccbtn').onclick = () => {
-  if (listener) return stopCaptions();
+const tell = text => { $('cctext').textContent = text; $('cctext').hidden = false; clearTimeout(captionTimer); };
+
+// The call gives up the microphone for one sentence, then takes it back
+$('ccbtn').onclick = async () => {
+  if (listener) return listener.stop();
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!Speech) return alert('Captions need Chrome.');
-  if (!confirm('Your speech will be sent to Google to make captions. Turn on?')) return;
+  const c = call;
+  if (!c || !c.cc || c.cc.readyState !== 'open') return tell('Wait until the call is connected.');
+  const sender = c.pc.getSenders().find(x => x.track && x.track.kind === 'audio');
+  if (!sender) return tell('Microphone is not ready. Try again.');
+  const old = sender.track, wasOn = old.enabled;
   const rec = listener = new Speech();
-  rec.continuous = true;
   rec.lang = $('cclang').value;
-  const tell = text => { $('cctext').textContent = text; $('cctext').hidden = false; };
-  tell('Captions starting…');
-  rec.onaudiostart = () => tell('Microphone is on for captions. Speak now.');
+  $('ccbtn').textContent = 'Done speaking';
+  await sender.replaceTrack(null);
+  old.stop();
+  c.stream.removeTrack(old);
+  let heard = false, problem = '';
+  rec.onaudiostart = () => tell('Speak one sentence now.');
   rec.onresult = e => {
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const c = call;
-      if (!e.results[i].isFinal) continue;
-      const said = e.results[i][0].transcript;
-      if (c && c.cc && c.cc.readyState === 'open') {
-        c.cc.send(JSON.stringify({ text: said, lang: rec.lang.split('-')[0] }));
-        tell('Sent: ' + said);
-      } else tell('Heard you, but the call is not connected for captions.');
-    }
+    const said = e.results[e.results.length - 1][0].transcript;
+    heard = true;
+    if (call === c && c.cc.readyState === 'open') c.cc.send(JSON.stringify({ text: said, lang: rec.lang.split('-')[0] }));
+    tell('Sent: ' + said);
   };
-  rec.onerror = e => {
-    tell('Caption problem: ' + e.error);
-    if (['not-allowed', 'audio-capture', 'service-not-allowed', 'language-not-supported'].includes(e.error)) {
-      stopCaptions();
-      alert('This device could not caption during a call: ' + e.error);
-    }
+  rec.onerror = e => problem = e.error;
+  rec.onend = async () => {
+    if (listener === rec) listener = null;
+    $('ccbtn').textContent = 'Tap to speak';
+    if (call !== c) return;
+    if (!heard) tell(problem ? 'Caption problem: ' + problem : 'Nothing heard. Tap and try again.');
+    captionTimer = setTimeout(() => $('cctext').hidden = true, 6000);
+    try {
+      const track = (await navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks()[0];
+      if (call !== c) return track.stop();
+      track.enabled = wasOn;
+      c.stream.addTrack(track);
+      await sender.replaceTrack(track);
+    } catch (e) { alert('Could not turn the call microphone back on. End the call and call again.'); }
   };
-  rec.onend = () => { if (listener === rec) setTimeout(() => { if (listener === rec) rec.start(); }, 400); };
-  rec.start();
-  $('ccbtn').textContent = 'Stop captions';
+  setTimeout(() => { if (listener === rec) { tell('Starting…'); rec.start(); } }, 300);
 };
 $('cclang').onchange = stopCaptions;
 
