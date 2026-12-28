@@ -99,6 +99,14 @@ header{background:#008069;font-size:1.1rem;gap:8px}
 .meta{display:flex;justify-content:flex-end;align-items:center;gap:4px;font-size:.7rem;color:#667781}
 .tk{color:#8696a0;font-weight:700;letter-spacing:-4px;padding-right:4px;font-size:.85rem}
 .tk.seen{color:#1fae4b}
+.badge{margin-left:auto;flex:none;min-width:22px;height:22px;padding:0 6px;border-radius:999px;background:#25d366;color:#fff;font-size:.75rem;display:grid;place-items:center}
+.row.new small{color:#128c4a;opacity:1;font-weight:700}
+.missed{color:#d11a3a!important;font-weight:700}
+#zoom{position:fixed;inset:0;z-index:20;background:#000e;display:flex;align-items:center;justify-content:center}
+#zoom img{max-width:100%;max-height:100%}
+#cbtns{z-index:2}
+#call.swap #local{top:0;right:0;width:100%;height:100%;object-fit:cover;border-radius:0}
+#call.swap #remote{left:auto;bottom:auto;top:14px;right:14px;width:100px;height:auto;border-radius:14px;z-index:1}
 </style>
 </head>
 <body>
@@ -124,6 +132,7 @@ header{background:#008069;font-size:1.1rem;gap:8px}
   <form id="send"><input id="file" type="file" accept="image/*,video/*" hidden><button type="button" id="attach" aria-label="Share photo or video">+</button><button type="button" id="emo" aria-label="Emoji">😊</button><input id="text" placeholder="Message" autocomplete="off" maxlength="2000"><button type="button" id="mic" aria-label="Record voice message"></button><button id="go2" aria-label="Send"></button></form>
 </div>
 
+<div id="zoom" hidden><img id="zoomimg" alt="Profile photo"></div>
 <div id="call" hidden>
   <video id="remote" autoplay playsinline></video><video id="local" autoplay playsinline muted></video>
   <h2 id="cname"></h2><div id="cstatus"></div>
@@ -191,7 +200,10 @@ function avatar(uid) {
   const el = document.createElement('span');
   el.className = 'av';
   const url = profiles[uid] && profiles[uid].photo;
-  if (url && url.startsWith('https://res.cloudinary.com/')) el.style.backgroundImage = `url("${url}")`;
+  if (url && url.startsWith('https://res.cloudinary.com/')) {
+    el.style.backgroundImage = `url("${url}")`;
+    el.onclick = e => { e.stopPropagation(); $('zoomimg').src = url; $('zoom').hidden = false; };
+  }
   else el.textContent = nameOf(uid)[0];
   return el;
 }
@@ -206,6 +218,15 @@ function render() {
     small.textContent = uid === me ? 'Name and photo' : (lastAt[uid] > cleared(uid) && last[uid]) || 'No messages yet';
     row.append(uid === me ? 'My profile' : nameOf(uid), small);
     btn.append(avatar(uid), row);
+    const seenUpTo = Math.max(cleared(uid), mine[uid] && mine[uid].read ? mine[uid].read.toMillis() : 0);
+    const unread = (recent[uid] || []).filter(m => m.uid === uid && m.at && m.at.toMillis() > seenUpTo).length;
+    if (unread) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = unread >= 30 ? '30+' : unread;
+      row.classList.add('new');
+      btn.append(badge);
+    }
     btn.onclick = () => uid === me ? openProfile() : openChat(auth.currentUser, uid);
     return btn;
   });
@@ -304,7 +325,8 @@ auth.onAuthStateChanged(user => {
     render();
   }, e => console.error(e)));
   for (const uid of visible.filter(u => u !== me)) {
-    watching.push(chatFor(me, uid).orderBy('at', 'desc').limit(1).onSnapshot(snap => {
+    watching.push(chatFor(me, uid).orderBy('at', 'desc').limit(30).onSnapshot(snap => {
+      recent[uid] = snap.docs.map(d => d.data());
       last[uid] = snap.empty ? '' : summary(snap.docs[0].data());
       const m = !snap.empty && snap.docs[0].data();
       lastAt[uid] = m && m.at ? m.at.toMillis() : Date.now();
@@ -332,9 +354,11 @@ auth.onAuthStateChanged(user => {
         if (peer === uid && !$('chat').hidden) openChat(auth.currentUser, uid);
       }
       paint();
+      render();
     }, e => console.error(e)));
   }
   info = {};
+  recent = {};
   marked = {};
   mine = {};
   typingUntil = {};
@@ -388,7 +412,7 @@ function openChat(user, other) {
         media.src = m.url;
         media.controls = true;
         el.append(media);
-      } else el.append(node('div', '', m.text));
+      } else el.append(node('div', m.call ? 'missed' : '', m.call && m.uid === user.uid ? `No answer (${m.call} call)` : m.text));
       const rep = node('button', 'act', 'Reply');
       rep.type = 'button';
       rep.onclick = () => { setReply(summary(m)); $('text').focus(); };
@@ -515,11 +539,13 @@ function cleanup() {
   if (c.pc) c.pc.close();
   $('remote').srcObject = $('local').srcObject = null;
   $('call').hidden = true;
+  $('call').classList.remove('swap');
 }
 
 function hangup() {
   const c = call;
   cleanup();
+  logMissed(c);
   if (c && (c.sent || c.incoming)) c.ref.delete().catch(() => {});
 }
 
@@ -585,7 +611,7 @@ function watchCall(other) {
     const d = doc.data();
     const mine = call && call.other === other;
     if (!d) {
-      if (mine && (call.sent || call.incoming)) cleanup();
+      if (mine && (call.sent || call.incoming)) { logMissed(call); cleanup(); }
     } else if (d.from !== me && !d.answer && !call && Math.abs(Date.now() - d.at) < 120000) {
       const c = { other, video: d.video, offer: d.offer, ref: doc.ref, incoming: true };
       showCall(c, d.video ? 'Incoming video call' : 'Incoming voice call');
@@ -593,6 +619,7 @@ function watchCall(other) {
       c.bell = setInterval(ring, 1600);
     } else if (d.from === me && d.answer && mine && call.pc && !call.pc.remoteDescription) {
       status('Connecting…');
+      call.answered = true;
       call.pc.setRemoteDescription(JSON.parse(d.answer)).catch(e => console.error(e));
     }
   }, e => console.error(e));
@@ -608,7 +635,7 @@ $('mute').onclick = () => {
   $('mute').textContent = track.enabled ? 'Mute' : 'Unmute';
 };
 
-let info = {}, marked = {}, mine = {}, typingUntil = {}, lastAt = {}, lastTyped = 0;
+let info = {}, marked = {}, mine = {}, typingUntil = {}, lastAt = {}, lastTyped = 0, recent = {};
 const cleared = uid => mine[uid] && mine[uid].cleared ? mine[uid].cleared.toMillis() : 0;
 
 $('text').addEventListener('input', () => {
@@ -695,6 +722,16 @@ async function enablePush() {
     alert('Notifications are on for this phone.');
     render();
   } catch (e) { alert('Could not turn on notifications: ' + e.message); }
+}
+
+$('zoom').onclick = () => $('zoom').hidden = true;
+$('local').onclick = $('remote').onclick = () => { if (call && call.video) $('call').classList.toggle('swap'); };
+
+// The caller records a call nobody answered
+function logMissed(c) {
+  if (!c || c.incoming || !c.sent || c.answered) return;
+  const kind = c.video ? 'video' : 'voice';
+  chatFor(me, c.other).add({ call: kind, text: `Missed ${kind} call`, uid: me, at: stamp() }).catch(e => console.error(e));
 }
 
 const icons = {
