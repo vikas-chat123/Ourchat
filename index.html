@@ -1363,13 +1363,22 @@ $('ccbtn').onclick = () => {
   const rec = listener = new Speech();
   rec.continuous = true;
   rec.lang = $('cclang').value;
+  const tell = text => { $('cctext').textContent = text; $('cctext').hidden = false; };
+  tell('Captions starting…');
+  rec.onaudiostart = () => tell('Microphone is on for captions. Speak now.');
   rec.onresult = e => {
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const c = call;
-      if (e.results[i].isFinal && c && c.cc && c.cc.readyState === 'open') c.cc.send(JSON.stringify({ text: e.results[i][0].transcript, lang: rec.lang.split('-')[0] }));
+      if (!e.results[i].isFinal) continue;
+      const said = e.results[i][0].transcript;
+      if (c && c.cc && c.cc.readyState === 'open') {
+        c.cc.send(JSON.stringify({ text: said, lang: rec.lang.split('-')[0] }));
+        tell('Sent: ' + said);
+      } else tell('Heard you, but the call is not connected for captions.');
     }
   };
   rec.onerror = e => {
+    tell('Caption problem: ' + e.error);
     if (['not-allowed', 'audio-capture', 'service-not-allowed', 'language-not-supported'].includes(e.error)) {
       stopCaptions();
       alert('This device could not caption during a call: ' + e.error);
