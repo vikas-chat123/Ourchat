@@ -184,6 +184,12 @@ input{font-size:.95rem}
 #cclang{position:relative;z-index:2;padding:8px 12px;border-radius:999px;border:0}
 #cctext{position:absolute;left:12px;right:12px;bottom:110px;z-index:2;background:#000b;padding:10px;border-radius:12px;font-size:1.05rem}
 #cbtns{flex-wrap:wrap;justify-content:center;padding:0 8px}
+#group{position:fixed;inset:0;z-index:8;display:flex;flex-direction:column;background:#efeae2}
+#glist{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:8px}
+#gform{background:#f0f2f5}#gtext{flex:1;min-width:0}#gname{flex:1}
+#gback,#ginfo{background:none;padding:6px 12px}
+.slide{margin:12px;text-align:center}.slide img{width:100%;max-height:45vh;object-fit:cover;border-radius:14px}
+.slide button{margin:6px}
 </style>
 </head>
 <body>
@@ -206,13 +212,15 @@ input{font-size:.95rem}
   <input id="avfile" type="file" accept="image/*" hidden>
   <div class="card"><label for="myname">Your name</label><input id="myname" maxlength="30">
     <button id="save">Save name</button><button id="avbtn" class="plain">Change photo</button></div>
-  <div class="card"><button type="button" id="logins" class="plain">Login activity</button><button id="done" class="plain">Back to chats</button><button type="button" id="logout" class="danger">Log out</button></div>
+  <div class="card"><button type="button" id="logins" class="plain">Login activity</button><button type="button" id="shots" class="plain" hidden></button><button id="done" class="plain">Back to chats</button><button type="button" id="logout" class="danger">Log out</button></div>
 </div>
 <div id="ai" hidden>
   <header><button type="button" id="aiback" aria-label="Back">←</button><strong>Gemini AI</strong></header>
   <div id="ailist"></div>
   <form id="aiform"><input id="aitext" placeholder="Ask Gemini" autocomplete="off" maxlength="2000"><button>Send</button></form>
 </div>
+<div id="group" hidden><header><button type="button" id="gback">←</button><strong id="gname"></strong><button type="button" id="ginfo">⋮</button></header>
+  <div id="glist"></div><form id="gform"><input id="gtext" placeholder="Message" autocomplete="off" maxlength="2000"><button>Send</button></form></div>
 <div id="storyview" class="sheet" hidden></div>
 <input id="storyfile" type="file" accept="image/*,video/*" hidden>
 <div id="chat" hidden>
@@ -306,6 +314,7 @@ let tab = 'chats';
 const TABS = {
   chats: ['Chats', '<path d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5"/>'],
   updates: ['Updates', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/>'],
+  news: ['News', '<path d="M4 5h16v14H4zM8 9h8M8 13h8M8 16h5"/>'],
   calls: ['Calls', '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>'],
   you: ['You', '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 15-5 16 0"/>']
 };
@@ -331,7 +340,7 @@ function chatRows() {
     .filter(uid => nameOf(uid).toLowerCase().includes(query))
     .sort((a, b) => (lastAt[b] || 0) - (lastAt[a] || 0))
     .map(uid => {
-      const m = lastAt[uid] > cleared(uid) && (recent[uid] || []).find(x => !hiddenIds(uid).includes(x.id));
+      const m = lastAt[uid] > cleared(uid) && (recent[uid] || []).find(x => !hiddenIds(uid).includes(x.id) && !gone(x));
       const upTo = Math.max(cleared(uid), mine[uid] && mine[uid].read ? mine[uid].read.toMillis() : 0);
       const unread = (recent[uid] || []).filter(x => x.uid === uid && x.at && x.at.toMillis() > upTo).length;
       let preview = m ? summary(m) : 'No messages yet';
@@ -368,7 +377,7 @@ function render() {
   if (!me || !PEOPLE[me]) return;
   renderTabs();
   $('search').hidden = tab !== 'chats';
-  const rows = tab === 'updates' ? [storyRow()] : tab === 'calls' ? callRows() : chatRows();
+  const rows = tab === 'updates' ? [storyRow()] : tab === 'news' ? newsRows() : tab === 'calls' ? callRows() : [...groupRows(), ...chatRows()];
   if ('Notification' in window && 'serviceWorker' in navigator) {
     let bell = $('bell');
     if (!bell) {
@@ -570,7 +579,11 @@ function personMenu(uid) {
     saveStatus(uid, { muted: !muted });
     closeSheet();
   }));
-  items.push(...blockButtons(uid));
+  items.push(...blockButtons(uid), button('Disappearing messages', () => sheet('New messages disappear after',
+    ...[['Off', 0], ['1 hour', 1], ['1 day', 24], ['1 week', 168]].map(([label, hours]) => button(label, () => {
+      saveStatus(uid, { ttl: hours * 3600000, ttlAt: Date.now() });
+      closeSheet();
+    })), button('Cancel', closeSheet))));
   if (me === ME) items.push(button('Remove this person', () => {
     if (!confirm(`Remove ${nameOf(uid)}? They can no longer chat with you.`)) return;
     db.collection('contacts').doc(uid).set({ name: PEOPLE[uid], approved: false, rejected: true }, { merge: true })
@@ -746,6 +759,22 @@ function runSession() {
   tab = 'chats';
   stories = {};
   blocks = {};
+  watching.push(db.collection('settings').doc('app').onSnapshot(d => {
+    const allow = !!(d.data() && d.data().screenshots);
+    if (window.AndroidApp) window.AndroidApp.allowScreenshots(allow);
+    $('shots').hidden = me !== ME;
+    $('shots').textContent = 'Screenshots in the Android app: ' + (allow ? 'Allowed' : 'Blocked');
+    $('shots').onclick = () => db.collection('settings').doc('app').set({ screenshots: !allow }).catch(e => alert(e.message));
+  }, e => console.error(e)));
+  watching.push(db.collection('groups').where('members', 'array-contains', me).onSnapshot(snap => {
+    groups = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (gid && !groups.some(g => g.id === gid)) closeGroup();
+    render();
+  }, e => console.error(e)));
+  watching.push(db.collection('news').orderBy('at', 'desc').limit(20).onSnapshot(snap => {
+    news = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    render();
+  }, e => console.error(e)));
   for (const uid of contacts()) {
     watching.push(db.collection('blocks').doc(`${me}_${uid}`).onSnapshot(d => { blocks[uid] = d.data(); render(); }, e => console.error(e)));
   }
@@ -775,6 +804,10 @@ function requestRows() {
 }
 
 auth.onAuthStateChanged(user => {
+  if (window.AndroidApp) window.AndroidApp.allowScreenshots(false);
+  closeGroup();
+  groups = [];
+  news = [];
   if (accessGate) accessGate();
   if (loginGate) loginGate.forEach(off => off());
   accessGate = loginGate = null;
@@ -886,6 +919,7 @@ function openChat(user, other) {
       const sent = doc.data().at;
       if (sent && sent.toMillis() <= cleared(other)) continue;
       if (hiddenIds(other).includes(doc.id)) continue;
+      if (gone(doc.data())) { if (doc.data().uid === me) doc.ref.delete().catch(() => {}); continue; }
       const m = plainOf(doc), el = node('div', 'm' + (m.uid === user.uid ? ' me' : ''));
       const when = m.at ? m.at.toDate() : new Date();
       const d = when.toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
@@ -940,7 +974,8 @@ async function post(target, data) {
   setReply('');
   const other = otherOf(target);
   const box = await seal(await sharedKey(other), enc.encode(JSON.stringify(data)));
-  await target.add({ enc: b64(box.data), iv: box.iv, uid: me, at: firebase.firestore.FieldValue.serverTimestamp() });
+  const ttl = timer(other);
+  await target.add({ enc: b64(box.data), iv: box.iv, uid: me, at: firebase.firestore.FieldValue.serverTimestamp(), ...(ttl && { exp: Date.now() + ttl }) });
   notify(other, 'message');
 }
 
@@ -1485,6 +1520,143 @@ $('ccbtn').onclick = async () => {
   setTimeout(() => { if (listener === rec) { tell('Starting…'); rec.start(); } }, 300);
 };
 $('cclang').onchange = stopCaptions;
+
+// The newest choice made by either person counts
+const gone = d => d.exp && d.exp < Date.now();
+const timer = uid => [mine[uid], info[uid]].filter(x => x && x.ttlAt).sort((a, b) => b.ttlAt - a.ttlAt)[0]?.ttl || 0;
+
+// ---------- Groups ----------
+let groups = [], gid = null, gstop = null, news = [], slide = 0;
+const fail = e => alert(e.message);
+function closeGroup() { if (gstop) gstop(); gstop = gid = null; $('group').hidden = true; }
+$('gback').onclick = closeGroup;
+function pick(title, chosen, save) {
+  const name = document.createElement('input');
+  name.placeholder = 'Group name';
+  name.value = chosen.name || '';
+  const boxes = contacts().map(uid => {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = uid;
+    box.checked = (chosen.members || []).includes(uid);
+    label.append(box, ' ' + nameOf(uid));
+    return label;
+  });
+  sheet(title, name, ...boxes, button('Save', () => {
+    if (!name.value.trim()) return alert('Give the group a name.');
+    const inputs = boxes.map(l => l.firstChild);
+    const unseen = (chosen.members || []).filter(u => !inputs.some(i => i.value === u));
+    const members = [...new Set([me, ME, ...unseen, ...inputs.filter(i => i.checked).map(i => i.value)])];
+    save(name.value.trim().slice(0, 40), members).then(closeSheet).catch(fail);
+  }), button('Cancel', closeSheet));
+}
+function groupRows() {
+  const add = button('+ New group', () => pick('New group', {}, (name, members) => db.collection('groups').add({ name, members, creator: me, admin: me })));
+  add.className = 'rowbtn';
+  return [add, ...groups.map(g => {
+    const b = button('', () => openGroup(g.id));
+    b.className = 'rowbtn';
+    b.append(node('span', 'av', g.name[0]), node('span', 'row', g.name));
+    return b;
+  })];
+}
+function openGroup(id) {
+  closeGroup();
+  gid = id;
+  $('gname').textContent = groups.find(g => g.id === id).name;
+  $('group').hidden = false;
+  gstop = db.collection('groups').doc(id).collection('messages').orderBy('at').limitToLast(100).onSnapshot(snap => {
+    $('glist').replaceChildren(...snap.docs.map(doc => {
+      const m = doc.data(), el = node('div', 'm' + (m.uid === me ? ' me' : ''));
+      el.append(node('b', '', m.uid === me ? 'You' : m.name), node('div', '', m.text));
+      if (m.uid === me || me === ME) el.onclick = () => { if (confirm('Delete this message for everyone?')) doc.ref.delete().catch(fail); };
+      return el;
+    }));
+    $('glist').scrollTop = $('glist').scrollHeight;
+  }, fail);
+}
+$('gform').onsubmit = e => {
+  e.preventDefault();
+  const text = $('gtext').value.trim();
+  if (!text || !gid) return;
+  $('gtext').value = '';
+  db.collection('groups').doc(gid).collection('messages').add({ text, uid: me, name: nameOf(me), at: stamp() }).catch(fail);
+};
+$('ginfo').onclick = () => {
+  const g = groups.find(x => x.id === gid), ref = db.collection('groups').doc(gid);
+  const boss = me === ME || me === g.admin;
+  const items = [g.name, `${g.members.length} members. Admins: owner${g.admin === ME ? '' : ' and ' + (g.admin === me ? 'you' : 'one member')}`];
+  if (boss) items.push(button('Edit name and members', () => pick('Edit group', g, (name, members) => ref.update({ name, members }))));
+  if (me === ME || me === g.creator) for (const uid of g.members.filter(u => u !== ME && u !== g.admin && PEOPLE[u])) {
+    items.push(button(`Make ${nameOf(uid)} admin`, () => ref.update({ admin: uid }).then(closeSheet).catch(fail)));
+  }
+  sheet(...items, button('Close', closeSheet));
+};
+
+// ---------- News slides, posted by the owner ----------
+const LANGS = [['en', 'English'], ['hi', 'हिन्दी'], ['pa', 'ਪੰਜਾਬੀ'], ['ur', 'اردو'], ['bn', 'বাংলা'], ['ta', 'தமிழ்'], ['mr', 'मराठी'], ['es', 'Español'], ['fr', 'Français'], ['ar', 'العربية']];
+let world = {};
+const newsLang = () => localStorage.getItem('newsLang') || 'en';
+
+async function loadWorld(lang) {
+  const have = world[lang];
+  if (have && Date.now() - have.at < (have.error ? 60000 : 1800000)) return;
+  world[lang] = { at: Date.now(), items: have ? have.items : [], loading: true };
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const res = await fetch(PUSH_URL, { method: 'POST', body: JSON.stringify({ idToken, type: 'news', lang }) });
+    const out = JSON.parse(await res.text());
+    if (!out.items) throw new Error(out.error);
+    world[lang] = { at: Date.now(), items: out.items };
+  } catch (e) { world[lang] = { at: Date.now(), items: [], error: true }; }
+  if (tab === 'news') render();
+}
+
+function newsRows() {
+  const lang = newsLang();
+  loadWorld(lang);
+  const all = [...news, ...world[lang].items];
+  const box = node('div', 'slide'), pickLang = document.createElement('select');
+  for (const [code, name] of LANGS) pickLang.add(new Option(name, code, false, code === lang));
+  pickLang.onchange = () => { localStorage.setItem('newsLang', pickLang.value); slide = 0; render(); };
+  box.append(pickLang);
+  const n = all[slide = Math.min(slide, Math.max(all.length - 1, 0))];
+  const move = step => () => { slide = (slide + step + all.length) % all.length; render(); };
+  if (n) {
+    if (n.photo) { const img = document.createElement('img'); img.src = n.photo; box.append(img); }
+    box.append(node('h3', '', n.title), node('p', '', n.text), node('small', '', `${n.id ? 'Posted by owner' : 'BBC News'} · ${slide + 1} of ${all.length}`), node('div', ''), button('‹ Back', move(-1)), button('Next ›', move(1)));
+    if (n.link && n.link.startsWith('https://')) box.append(button('Full story', () => window.open(n.link, '_blank', 'noopener')));
+    if (n.id && me === ME) box.append(button('Delete', () => db.collection('news').doc(n.id).delete().catch(fail)));
+  } else box.append(node('p', '', world[lang].loading ? 'Loading news…' : 'Could not load news. Try again in a minute.'));
+  if (me === ME) box.append(node('div', ''), button('+ Add my own news', addNews));
+  return [box];
+}
+function addNews() {
+  const title = document.createElement('input'), text = document.createElement('input'), file = document.createElement('input');
+  title.placeholder = 'Headline';
+  text.placeholder = 'Details';
+  file.type = 'file';
+  file.accept = 'image/*';
+  const post = button('Publish', async () => {
+    if (!title.value.trim()) return alert('Write a headline.');
+    post.disabled = true;
+    try {
+      let photo = '';
+      if (file.files[0]) {
+        const body = new FormData();
+        body.append('file', file.files[0]);
+        body.append('upload_preset', UPLOAD_PRESET);
+        const out = await (await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, { method: 'POST', body })).json();
+        if (!out.secure_url) throw new Error('Photo upload failed');
+        photo = out.secure_url;
+      }
+      await db.collection('news').add({ title: title.value.trim(), text: text.value.trim(), photo, at: Date.now() });
+      slide = 0;
+      closeSheet();
+    } catch (e) { fail(e); post.disabled = false; }
+  });
+  sheet('Add news', title, text, file, post, button('Cancel', closeSheet));
+}
 
 const icons = {
   acall: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>',
