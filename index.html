@@ -339,6 +339,7 @@ function chatRows() {
         const read = info[uid] && info[uid].read;
         preview = (read && m.at && read.toMillis() >= m.at.toMillis() ? '✓✓ Seen · ' : '✓ ') + preview;
       }
+      if (blockedUntil(uid)) preview = 'Blocked · ' + preview;
       if (mine[uid] && mine[uid].muted) preview = 'Muted · ' + preview;
       return personRow(uid, preview, m && m.at ? when(m.at.toMillis()) : '', unread);
     });
@@ -569,6 +570,7 @@ function personMenu(uid) {
     saveStatus(uid, { muted: !muted });
     closeSheet();
   }));
+  items.push(...blockButtons(uid));
   if (me === ME) items.push(button('Remove this person', () => {
     if (!confirm(`Remove ${nameOf(uid)}? They can no longer chat with you.`)) return;
     db.collection('contacts').doc(uid).set({ name: PEOPLE[uid], approved: false, rejected: true }, { merge: true })
@@ -590,17 +592,17 @@ function saveLogin() {
   try { localStorage.setItem('device', id); } catch (e) {}
   db.collection('logins').doc(me).set({ [id]: { device: deviceName(), at: Date.now() } }, { merge: true }).catch(e => console.error(e));
 }
-$('logins').onclick = async () => {
+$('logins').onclick = () => {
   const items = ['Login activity'];
-  try {
-    for (const uid of me === ME ? [me, ...contacts()] : [me]) {
-      const data = (await db.collection('logins').doc(uid).get()).data() || {};
-      items.push(node('h3', '', nameOf(uid)));
-      const list = Object.values(data).sort((a, b) => b.at - a.at);
-      for (const d of list) items.push(node('div', '', `${d.device} · ${new Date(d.at).toLocaleString()}`));
-      if (!list.length) items.push(node('div', '', 'No record yet'));
-    }
-  } catch (e) { return alert(e.message); }
+  if (me !== ME) items.push(`This device: ${deviceName()}. Only the owner can manage logins.`);
+  else for (const uid of contacts()) {
+    items.push(node('h3', '', nameOf(uid)));
+    const list = loginList(uid);
+    for (const x of list) items.push(
+      node('div', '', `${x.device} · ${new Date(x.at).toLocaleString()}`),
+      button('Log out this device', () => logoutDevice(uid, x.s)));
+    if (!list.length) items.push(node('div', '', 'No logins'));
+  }
   sheet(...items, button('Close', closeSheet));
 };
 $('search').oninput = () => render();
@@ -643,6 +645,49 @@ $('aiform').onsubmit = async e => {
   } catch (err) { wait.textContent = err.name === 'AbortError' ? 'Gemini is taking too long. Please send it again.' : 'Gemini could not answer. ' + err.message; }
   $('ailist').scrollTop = $('ailist').scrollHeight;
 };
+
+let sessionOk = false, accessGate = null, loginGate = null, logins = {}, access = {};
+const loginList = uid => Object.values(logins[uid] || {}).filter(x => x.s).sort((a, b) => b.at - a.at);
+let blocks = {};
+async function logoutDevice(uid, sid) {
+  if (!confirm(`Log ${nameOf(uid)} out of this device?`)) return;
+  try {
+    await db.collection('access').doc(uid).set({ out: firebase.firestore.FieldValue.arrayUnion(sid) }, { merge: true });
+    await db.collection('logins').doc(uid).update({ [sid]: firebase.firestore.FieldValue.delete() });
+    await db.collection('pushTokens').doc(uid).delete();
+    closeSheet();
+  } catch (e) { alert(e.message); }
+}
+
+// Block or pause someone: they cannot message or call me until the time passes
+const blockedUntil = uid => (blocks[uid] && blocks[uid].until > Date.now() ? blocks[uid].until : 0);
+function setBlock(uid, until) {
+  db.collection('blocks').doc(`${me}_${uid}`).set({ until }).then(closeSheet).catch(e => alert(e.message));
+}
+function blockButtons(uid) {
+  if (blockedUntil(uid)) return [button('Unblock / resume messages', () => setBlock(uid, 0))];
+  return [
+    button('Stop messages for a while', () => sheet(`Stop ${nameOf(uid)} messaging you for`,
+      ...[['1 hour', 1], ['8 hours', 8], ['1 day', 24], ['1 week', 168]].map(([label, hours]) => button(label, () => setBlock(uid, Date.now() + hours * 3600000))),
+      button('Cancel', closeSheet))),
+    button('Block', () => { if (confirm(`Block ${nameOf(uid)}? They cannot message or call you until you unblock.`)) setBlock(uid, 4102444800000); })
+  ];
+}
+
+function watchAccess(user) {
+  const uid = user.uid;
+  user.getIdTokenResult().then(token => {
+    if (me !== uid) return;
+    const sid = Number(token.claims.auth_time);
+    db.collection('logins').doc(uid).set({ [sid]: { device: deviceName(), at: Date.now(), s: sid } }, { merge: true }).catch(e => console.error(e));
+    accessGate = db.collection('access').doc(uid).onSnapshot(async doc => {
+      if (!((doc.data() || {}).out || []).includes(sid)) return;
+      await keyStore('readwrite', st => st.delete(uid)).catch(() => {});
+      await auth.signOut();
+      alert('The owner has logged you out.');
+    }, e => waiting(e.message));
+  });
+}
 
 const startSession = () => {
   const uid = me;
@@ -697,9 +742,13 @@ function runSession() {
   typingUntil = {};
   lastAt = {};
   beat();
-  saveLogin();
+  if (me === ME) saveLogin();
   tab = 'chats';
   stories = {};
+  blocks = {};
+  for (const uid of contacts()) {
+    watching.push(db.collection('blocks').doc(`${me}_${uid}`).onSnapshot(d => { blocks[uid] = d.data(); render(); }, e => console.error(e)));
+  }
   watching.push(db.collection('stories').doc(me).onSnapshot(d => { stories[me] = d.data(); render(); }, e => console.error(e)));
   watching.push(db.collection('stories').where('to', 'array-contains', me).onSnapshot(snap => {
     for (const uid of contacts()) delete stories[uid];
@@ -726,6 +775,12 @@ function requestRows() {
 }
 
 auth.onAuthStateChanged(user => {
+  if (accessGate) accessGate();
+  if (loginGate) loginGate.forEach(off => off());
+  accessGate = loginGate = null;
+  sessionOk = false;
+  logins = {};
+  access = {};
   myPriv = null;
   unlocking = null;
   sharedKeys = {};
@@ -751,6 +806,11 @@ auth.onAuthStateChanged(user => {
   show('people');
   if (me === ME) {
     let known = null;
+    loginGate = [['logins', logins, d => d]].map(([name, store, pick]) =>
+      db.collection(name).onSnapshot(snap => {
+        snap.forEach(doc => store[doc.id] = pick(doc.data()));
+        render();
+      }, e => console.error(e)));
     gate = db.collection('contacts').onSnapshot(snap => {
       pending = [];
       snap.forEach(doc => {
@@ -767,6 +827,7 @@ auth.onAuthStateChanged(user => {
     }, e => { console.error(e); startSession(); });
   } else {
     waiting('Checking your account…');
+    watchAccess(user);
     gate = db.collection('contacts').doc(me).onSnapshot(doc => {
       const c = doc.data();
       if (!c && BUILT[me]) return startSession();
@@ -890,7 +951,7 @@ $('send').onsubmit = e => {
   $('text').value = '';
   lastTyped = 0;
   saveStatus(peer, { typing: 0 });
-  post(col, { text }).catch(err => { $('text').value = text; alert(err.message); });
+  post(col, { text }).catch(err => { $('text').value = text; alert(err.code === 'permission-denied' ? 'Message not sent. This person is not accepting your messages right now.' : err.message); });
 };
 
 async function sendFile(target, file, type) {
