@@ -331,14 +331,15 @@ function chatRows() {
     .filter(uid => nameOf(uid).toLowerCase().includes(query))
     .sort((a, b) => (lastAt[b] || 0) - (lastAt[a] || 0))
     .map(uid => {
-      const m = lastAt[uid] > cleared(uid) && recent[uid] && recent[uid][0];
+      const m = lastAt[uid] > cleared(uid) && (recent[uid] || []).find(x => !hiddenIds(uid).includes(x.id));
       const upTo = Math.max(cleared(uid), mine[uid] && mine[uid].read ? mine[uid].read.toMillis() : 0);
       const unread = (recent[uid] || []).filter(x => x.uid === uid && x.at && x.at.toMillis() > upTo).length;
-      let preview = m ? last[uid] : 'No messages yet';
+      let preview = m ? summary(m) : 'No messages yet';
       if (m && m.uid === me) {
         const read = info[uid] && info[uid].read;
         preview = (read && m.at && read.toMillis() >= m.at.toMillis() ? '✓✓ Seen · ' : '✓ ') + preview;
       }
+      if (mine[uid] && mine[uid].muted) preview = 'Muted · ' + preview;
       return personRow(uid, preview, m && m.at ? when(m.at.toMillis()) : '', unread);
     });
 }
@@ -376,7 +377,7 @@ function render() {
       bell.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 17v-6a6 6 0 0112 0v6l2 2H4zM10 21h4"/></svg>';
       $('people').firstElementChild.append(bell);
     }
-    bell.className = Notification.permission === 'granted' ? 'on' : '';
+    bell.className = Notification.permission === 'granted' && !pushOff() ? 'on' : '';
   }
   rows.unshift(...requestRows());
   if (tab === 'chats' && !$('search').value) rows.unshift(aiRow());
@@ -563,6 +564,11 @@ function personMenu(uid) {
     saveStatus(uid, { cleared: stamp() });
     closeSheet();
   })];
+  const muted = mine[uid] && mine[uid].muted;
+  items.push(button(muted ? 'Unmute notifications' : 'Mute notifications', () => {
+    saveStatus(uid, { muted: !muted });
+    closeSheet();
+  }));
   if (me === ME) items.push(button('Remove this person', () => {
     if (!confirm(`Remove ${nameOf(uid)}? They can no longer chat with you.`)) return;
     db.collection('contacts').doc(uid).set({ name: PEOPLE[uid], approved: false, rejected: true }, { merge: true })
@@ -625,14 +631,16 @@ $('aiform').onsubmit = async e => {
   const history = [...aiHistory.slice(-10), { role: 'user', parts: [{ text }] }];
   try {
     const idToken = await auth.currentUser.getIdToken();
-    const res = await fetch(PUSH_URL, { method: 'POST', body: JSON.stringify({ idToken, type: 'ai', history }) });
+    const stopper = new AbortController();
+    setTimeout(() => stopper.abort(), 45000);
+    const res = await fetch(PUSH_URL, { method: 'POST', signal: stopper.signal, body: JSON.stringify({ idToken, type: 'ai', history }) });
     const body = await res.text();
     if (!body.startsWith('{')) throw new Error('Apps Script is not updated: ' + body.slice(0, 40));
     const out = JSON.parse(body);
     if (!out.answer) throw new Error(out.error);
     wait.textContent = out.answer;
     aiHistory = [...history, { role: 'model', parts: [{ text: out.answer }] }];
-  } catch (err) { wait.textContent = 'Gemini could not answer. ' + err.message; }
+  } catch (err) { wait.textContent = err.name === 'AbortError' ? 'Gemini is taking too long. Please send it again.' : 'Gemini could not answer. ' + err.message; }
   $('ailist').scrollTop = $('ailist').scrollHeight;
 };
 
@@ -671,10 +679,10 @@ function runSession() {
       }
       if (typed === 0) typingUntil[uid] = 0;
       first = false;
-      const before = cleared(uid);
+      const before = cleared(uid), count = hiddenIds(uid).length;
       info[uid] = data[uid];
       mine[uid] = data[me];
-      if (cleared(uid) !== before) {
+      if (cleared(uid) !== before || hiddenIds(uid).length !== count) {
         render();
         if (peer === uid && !$('chat').hidden) openChat(auth.currentUser, uid);
       }
@@ -698,7 +706,7 @@ function runSession() {
     snap.forEach(d => stories[d.id] = d.data());
     render();
   }, e => console.error(e)));
-  if ('Notification' in window && Notification.permission === 'granted') savePush().catch(e => console.error(e));
+  if ('Notification' in window && Notification.permission === 'granted' && !pushOff()) savePush().catch(e => console.error(e));
   render();
 }
 
@@ -816,6 +824,7 @@ function openChat(user, other) {
     for (const doc of snap.docs) {
       const sent = doc.data().at;
       if (sent && sent.toMillis() <= cleared(other)) continue;
+      if (hiddenIds(other).includes(doc.id)) continue;
       const m = plainOf(doc), el = node('div', 'm' + (m.uid === user.uid ? ' me' : ''));
       const when = m.at ? m.at.toDate() : new Date();
       const d = when.toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
@@ -830,6 +839,12 @@ function openChat(user, other) {
         media.controls = true;
         el.append(media);
       } else el.append(node('div', m.call ? 'missed' : '', m.call && m.uid === user.uid ? `No answer (${m.call} call)` : m.text));
+      const hide = node('button', 'act', 'Delete for me');
+      hide.type = 'button';
+      hide.onclick = () => {
+        if (confirm('Delete this message from your side only?')) saveStatus(other, { hidden: firebase.firestore.FieldValue.arrayUnion(doc.id) });
+      };
+      el.append(hide);
       const rep = node('button', 'act', 'Reply');
       rep.type = 'button';
       rep.onclick = () => { setReply(summary(m)); $('text').focus(); };
@@ -1061,6 +1076,7 @@ $('mute').onclick = () => {
 };
 
 let info = {}, marked = {}, mine = {}, typingUntil = {}, lastAt = {}, lastTyped = 0, recent = {};
+const hiddenIds = uid => (mine[uid] && mine[uid].hidden) || [];
 const cleared = uid => mine[uid] && mine[uid].cleared ? mine[uid].cleared.toMillis() : 0;
 
 $('text').addEventListener('input', () => {
@@ -1140,8 +1156,16 @@ async function savePush() {
   await db.collection('pushTokens').doc(me).set({ token });
 }
 
+const pushOff = () => localStorage.getItem('nopush_' + me) === '1';
 async function enablePush() {
   try {
+    if (Notification.permission === 'granted' && !pushOff()) {
+      if (!confirm('Turn off all notifications on this phone?')) return;
+      await db.collection('pushTokens').doc(me).delete();
+      localStorage.setItem('nopush_' + me, '1');
+      return render();
+    }
+    localStorage.removeItem('nopush_' + me);
     if (await Notification.requestPermission() !== 'granted') return alert('Please allow notifications in your browser settings.');
     await savePush();
     alert('Notifications are on for this phone.');
@@ -1273,7 +1297,7 @@ async function prepare(other, docs) {
   }
 }
 const plainOf = doc => {
-  const d = doc.data();
+  const d = { ...doc.data(), id: doc.id };
   return d.enc ? { ...d, ...(plains[doc.ref.path] || { text: '🔒 Cannot unlock this message' }) } : d;
 };
 
