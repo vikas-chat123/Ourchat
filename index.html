@@ -216,6 +216,7 @@ input{font-size:.95rem}
   <input id="avfile" type="file" accept="image/*" hidden>
   <div class="card"><label for="myname">Your name</label><input id="myname" maxlength="30">
     <button id="save">Save name</button><button id="avbtn" class="plain">Change photo</button></div>
+  <div class="card"><label>Your friend code</label><h3 id="mycode">…</h3><button type="button" id="addfriend">Add a friend by code</button></div>
   <div class="card"><button type="button" id="logins" class="plain">Login activity</button><button type="button" id="shots" class="plain" hidden></button><button id="done" class="plain">Back to chats</button><button type="button" id="logout" class="danger">Log out</button></div>
 </div>
 <div id="ai" hidden>
@@ -299,8 +300,9 @@ function closeChat() {
 
 let me, peer, profiles = {}, last = {}, watching = [], reply = '', rec = null;
 const summary = m => m.card ? `${m.card === 'task' ? 'Task' : 'Approval'}: ${m.title}` : !m.url ? m.text : m.type.startsWith('audio') ? 'Voice message' : m.type.startsWith('video') ? 'Video' : 'Photo';
-const contacts = () => me === ME ? Object.keys(PEOPLE).filter(u => u !== ME) : PEOPLE[me] ? [ME] : [];
-const nameOf = uid => (profiles[uid] && profiles[uid].name) || PEOPLE[uid];
+let friends = {}, asks = [], friendGate = null, mates = '';
+const contacts = () => me === ME ? Object.keys(PEOPLE).filter(u => u !== ME) : PEOPLE[me] ? [ME, ...Object.keys(friends).filter(u => u !== ME)] : [];
+const nameOf = uid => (profiles[uid] && profiles[uid].name) || PEOPLE[uid] || friends[uid] || 'Friend';
 
 function avatar(uid) {
   const el = document.createElement('span');
@@ -393,7 +395,7 @@ function render() {
     }
     bell.className = Notification.permission === 'granted' && !pushOff() ? 'on' : '';
   }
-  rows.unshift(...requestRows());
+  rows.unshift(...requestRows(), ...friendRows());
   if (tab === 'chats' && !$('search').value) rows.unshift(aiRow());
   $('plist').replaceChildren(...rows);
   $('myav').replaceChildren(avatar(me));
@@ -404,6 +406,7 @@ function render() {
 }
 
 function openProfile() {
+  showCode();
   $('myname').value = nameOf(me);
   show('profile');
 }
@@ -783,6 +786,18 @@ function runSession() {
   tab = 'chats';
   stories = {};
   blocks = {};
+  if (!friendGate) friendGate = db.collection('friends').where('users', 'array-contains', me).onSnapshot(snap => {
+    friends = {};
+    asks = [];
+    snap.forEach(doc => {
+      const f = doc.data(), other = f.users.find(u => u !== me);
+      const name = f.from === me ? f.toName : f.fromName;
+      if (f.ok) friends[other] = name;
+      else if (f.from !== me) asks.push({ id: doc.id, name });
+    });
+    const now = Object.keys(friends).sort().join();
+    if (now !== mates) { mates = now; startSession(); } else render();
+  }, e => console.error(e));
   watching.push(db.collection('settings').doc('app').onSnapshot(d => {
     noShots = (d.data() && d.data().noShots) || [];
   }, e => console.error(e)));
@@ -824,6 +839,11 @@ function requestRows() {
 }
 
 auth.onAuthStateChanged(user => {
+  if (friendGate) friendGate();
+  friendGate = null;
+  friends = {};
+  asks = [];
+  mates = '';
   shotCfg = {};
   closeGroup();
   groups = [];
@@ -1278,7 +1298,7 @@ async function savePush() {
   const reg = await navigator.serviceWorker.register('firebase-messaging-sw.js');
   await navigator.serviceWorker.ready;
   const token = await firebase.messaging().getToken({ vapidKey: PUSH_KEY, serviceWorkerRegistration: reg });
-  await db.collection('pushTokens').doc(me).set({ token });
+  await db.collection('pushTokens').doc(me).set({ token }, { merge: true });
 }
 
 const pushOff = () => localStorage.getItem('nopush_' + me) === '1';
@@ -1702,6 +1722,53 @@ setInterval(() => {
   if (!$('cav').firstChild) $('cav').append(avatar(call.other));
   $('cav').hidden = video;
 }, 400);
+
+// Save the Android app's notification address
+let apkSaved = '';
+setInterval(() => {
+  if (!me) return apkSaved = '';
+  const token = window.AndroidApp && window.AndroidApp.pushToken && window.AndroidApp.pushToken();
+  if (!token || apkSaved === me + token) return;
+  apkSaved = me + token;
+  db.collection('pushTokens').doc(me).set({ apk: token }, { merge: true }).catch(() => setTimeout(() => apkSaved = '', 15000));
+}, 3000);
+
+// ---------- Friend codes ----------
+async function showCode() {
+  $('mycode').textContent = '…';
+  try {
+    const mine = (await db.collection('users').doc(me).get()).data() || {};
+    let code = mine.code;
+    while (!code) {
+      const tryCode = String(10000000 + crypto.getRandomValues(new Uint32Array(1))[0] % 90000000);
+      if ((await db.collection('codes').doc(tryCode).get()).exists) continue;
+      await db.collection('codes').doc(tryCode).set({ uid: me, name: nameOf(me) });
+      await saveProfile({ code: tryCode });
+      code = tryCode;
+    }
+    $('mycode').textContent = code.slice(0, 4) + ' ' + code.slice(4);
+  } catch (e) { $('mycode').textContent = 'Not available'; console.error(e); }
+}
+$('addfriend').onclick = async () => {
+  const code = (prompt("Enter your friend's 8-digit code") || '').replace(/\D/g, '');
+  if (!code) return;
+  if (code.length !== 8) return alert('The code has 8 digits.');
+  try {
+    const found = (await db.collection('codes').doc(code).get()).data();
+    if (!found) return alert('No one has this code.');
+    if (found.uid === me) return alert('That is your own code.');
+    if (contacts().includes(found.uid)) return alert('You can already chat with this person.');
+    const users = [me, found.uid].sort();
+    await db.collection('friends').doc(users.join('_')).set({ users, from: me, fromName: nameOf(me), toName: found.name, ok: true, code });
+    alert(`${found.name} is added.`);
+  } catch (e) { alert(e.code === 'permission-denied' ? 'A request with this person already exists.' : e.message); }
+};
+function friendRows() {
+  return asks.map(a => button(`${a.name} wants to be your friend. Tap to answer`, () => sheet(`Accept ${a.name}?`,
+    button('Accept', () => db.collection('friends').doc(a.id).update({ ok: true }).then(closeSheet).catch(e => alert(e.message))),
+    button('Decline', () => db.collection('friends').doc(a.id).delete().then(closeSheet).catch(e => alert(e.message))),
+    button('Later', closeSheet))));
+}
 
 const icons = {
   acall: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>',
