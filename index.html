@@ -190,6 +190,10 @@ input{font-size:.95rem}
 #gback,#ginfo{background:none;padding:6px 12px}
 .slide{margin:12px;text-align:center}.slide img{width:100%;max-height:45vh;object-fit:cover;border-radius:14px}
 .slide button{margin:6px}
+#cphoto{position:relative;z-index:2}
+#cphoto .av{width:140px;height:140px;font-size:4rem}
+#cav{position:relative;z-index:2}#cav .av{width:130px;height:130px;font-size:3.5rem}
+#call video:not(.live){visibility:hidden}
 </style>
 </head>
 <body>
@@ -234,8 +238,8 @@ input{font-size:.95rem}
 
 <div id="zoom" hidden><img id="zoomimg" alt="Profile photo"></div>
 <div id="call" hidden>
-  <video id="remote" autoplay playsinline></video><video id="local" autoplay playsinline muted></video>
-  <h2 id="cname"></h2><select id="cclang" aria-label="My language"><option value="hi-IN">I speak Hindi</option><option value="pa-IN">I speak Punjabi</option><option value="en-IN">I speak English</option></select><div id="cctext" hidden></div><div id="cstatus"></div>
+  <video id="remote" autoplay playsinline poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video><video id="local" autoplay playsinline muted poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
+  <div id="cphoto"></div><div id="cav"></div><h2 id="cname"></h2><select id="cclang" aria-label="My language"><option value="hi-IN">I speak Hindi</option><option value="pa-IN">I speak Punjabi</option><option value="en-IN">I speak English</option></select><div id="cctext" hidden></div><div id="cstatus"></div>
   <div id="cbtns"><button id="accept">Accept</button><button id="ccbtn">Tap to speak</button><button id="mute">Mute</button><button id="hang">End</button></div>
 </div>
 
@@ -579,11 +583,20 @@ function personMenu(uid) {
     saveStatus(uid, { muted: !muted });
     closeSheet();
   }));
+  const pair = [me, uid].sort().join('_'), locked = noShots.includes(pair);
+  if (me === ME) items.push(button(locked ? 'Allow screenshots in this chat' : 'Block screenshots in this chat', () => {
+    const noShots = firebase.firestore.FieldValue[locked ? 'arrayRemove' : 'arrayUnion'](pair);
+    db.collection('settings').doc('app').set({ noShots }, { merge: true }).then(closeSheet).catch(e => alert(e.message));
+  }));
   items.push(...blockButtons(uid), button('Disappearing messages', () => sheet('New messages disappear after',
     ...[['Off', 0], ['1 hour', 1], ['1 day', 24], ['1 week', 168]].map(([label, hours]) => button(label, () => {
       saveStatus(uid, { ttl: hours * 3600000, ttlAt: Date.now() });
       closeSheet();
     })), button('Cancel', closeSheet))));
+  if (me === ME) items.push(button(isProtected(uid) ? 'Allow screenshots in this chat' : 'Block screenshots in this chat', () => {
+    saveShots({ protected: firebase.firestore.FieldValue[isProtected(uid) ? 'arrayRemove' : 'arrayUnion'](uid) });
+    closeSheet();
+  }));
   if (me === ME) items.push(button('Remove this person', () => {
     if (!confirm(`Remove ${nameOf(uid)}? They can no longer chat with you.`)) return;
     db.collection('contacts').doc(uid).set({ name: PEOPLE[uid], approved: false, rejected: true }, { merge: true })
@@ -702,6 +715,17 @@ function watchAccess(user) {
   });
 }
 
+let shotCfg = {};
+const saveShots = data => db.collection('settings').doc('app').set(data, { merge: true }).catch(e => alert(e.message));
+const isProtected = contact => (shotCfg.protected || []).includes(contact);
+// Blocks screenshots while a protected chat or call is on screen (Android app only)
+function applyShots() {
+  if (!window.AndroidApp) return;
+  const other = call ? call.other : peer;
+  const block = shotCfg.blockAll || (other && isProtected(me === ME ? other : me));
+  window.AndroidApp.allowScreenshots(!block);
+}
+
 const startSession = () => {
   const uid = me;
   unlocking = unlocking || ensureKey().finally(() => unlocking = null);
@@ -760,11 +784,7 @@ function runSession() {
   stories = {};
   blocks = {};
   watching.push(db.collection('settings').doc('app').onSnapshot(d => {
-    const allow = !!(d.data() && d.data().screenshots);
-    if (window.AndroidApp) window.AndroidApp.allowScreenshots(allow);
-    $('shots').hidden = me !== ME;
-    $('shots').textContent = 'Screenshots in the Android app: ' + (allow ? 'Allowed' : 'Blocked');
-    $('shots').onclick = () => db.collection('settings').doc('app').set({ screenshots: !allow }).catch(e => alert(e.message));
+    noShots = (d.data() && d.data().noShots) || [];
   }, e => console.error(e)));
   watching.push(db.collection('groups').where('members', 'array-contains', me).onSnapshot(snap => {
     groups = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -804,7 +824,7 @@ function requestRows() {
 }
 
 auth.onAuthStateChanged(user => {
-  if (window.AndroidApp) window.AndroidApp.allowScreenshots(false);
+  shotCfg = {};
   closeGroup();
   groups = [];
   news = [];
@@ -883,7 +903,7 @@ auth.onAuthStateChanged(user => {
   }
 });
 
-$('back').onclick = () => { closeChat(); peer = null; show('people'); };
+$('back').onclick = () => { closeChat(); peer = null; show('people'); applyShots(); };
 
 const node = (tag, cls, text) => {
   const el = document.createElement(tag);
@@ -909,6 +929,7 @@ function openChat(user, other) {
   applyWall();
   $('wallbar').hidden = true;
   show('chat');
+  applyShots();
   const query = col;
   stop = query.orderBy('at').limitToLast(100).onSnapshot(async snap => {
     await prepare(other, snap.docs);
@@ -1057,8 +1078,11 @@ function showCall(c, text) {
   status(text);
   $('accept').hidden = !c.incoming;
   $('mute').textContent = 'Mute';
-  $('local').hidden = !c.video;
+  $('local').hidden = $('remote').hidden = true;
+  $('cphoto').replaceChildren(avatar(c.other));
+  $('cphoto').hidden = false;
   $('call').hidden = false;
+  applyShots();
   c.timer = setTimeout(hangup, 60000);
 }
 
@@ -1074,6 +1098,7 @@ function cleanup() {
   stopCaptions();
   $('call').hidden = true;
   $('call').classList.remove('swap');
+  applyShots();
 }
 
 function hangup() {
@@ -1088,11 +1113,15 @@ async function connect(c) {
   if (call !== c) { stream.getTracks().forEach(t => t.stop()); throw new Error('ended'); }
   c.stream = stream;
   $('local').srcObject = stream;
+  $('local').hidden = !c.video;
   const pc = c.pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   stream.getTracks().forEach(t => pc.addTrack(t, stream));
   c.cc = pc.createDataChannel('cc', { negotiated: true, id: 0 });
   c.cc.onmessage = e => showCaption(c, JSON.parse(e.data));
-  pc.ontrack = e => $('remote').srcObject = e.streams[0];
+  pc.ontrack = e => {
+    $('remote').srcObject = e.streams[0];
+    if (c.video) { $('remote').hidden = false; $('cphoto').hidden = true; }
+  };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected') { clearTimeout(c.timer); status('Connected'); }
     if (pc.connectionState === 'failed') status('Could not connect. Try Wi-Fi.');
@@ -1657,6 +1686,22 @@ function addNews() {
   });
   sheet('Add news', title, text, file, post, button('Cancel', closeSheet));
 }
+
+let noShots = [];
+// Keeps screenshot blocking and the call pictures up to date
+setInterval(() => {
+  const open = call ? call.other : peer;
+  if (window.AndroidApp) window.AndroidApp.allowScreenshots(!(me && open && noShots.includes([me, open].sort().join('_'))));
+  let video = false;
+  for (const id of ['remote', 'local']) {
+    const el = $(id), live = !!(call && call.video && el.srcObject && el.videoWidth);
+    el.classList.toggle('live', live);
+    if (id === 'remote') video = live;
+  }
+  if (!call) return $('cav').replaceChildren();
+  if (!$('cav').firstChild) $('cav').append(avatar(call.other));
+  $('cav').hidden = video;
+}, 400);
 
 const icons = {
   acall: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/>',
