@@ -27,27 +27,101 @@ jobs:
           android {
               namespace 'com.ourchat.app'
               compileSdk 34
-              defaultConfig { applicationId 'com.ourchat.app'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+              defaultConfig { applicationId 'com.ourchat.app'; minSdk 26; targetSdk 34; versionCode 2; versionName '1.1' }
+          }
+          dependencies {
+              implementation platform('com.google.firebase:firebase-bom:33.1.2')
+              implementation 'com.google.firebase:firebase-messaging'
           }
           EOF
+          echo 'android.useAndroidX=true' > droid/gradle.properties
           cat > droid/app/src/main/AndroidManifest.xml <<EOF
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-              <application android:label="Our Chat" $ICON android:allowBackup="false"
+              <application android:label="Our Chat" $ICON android:allowBackup="false" android:name=".App"
                   android:theme="@android:style/Theme.Material.Light.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true"
-                      android:windowSoftInputMode="adjustResize"
+                      android:windowSoftInputMode="adjustResize" android:launchMode="singleTask"
                       android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <service android:name=".PushService" android:exported="false">
+                      <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
+                  </service>
               </application>
           </manifest>
+          EOF
+          cat > droid/app/src/main/java/com/ourchat/app/App.java <<'EOF'
+          package com.ourchat.app;
+
+          import android.app.Application;
+          import com.google.firebase.FirebaseApp;
+          import com.google.firebase.FirebaseOptions;
+          import com.google.firebase.messaging.FirebaseMessaging;
+
+          public class App extends Application {
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  FirebaseApp.initializeApp(this, new FirebaseOptions.Builder()
+                      .setApplicationId("1:984111126944:android:7e581fa8eed8c027656cc5")
+                      .setApiKey("AIzaSyAae3TLWyRr9FUBYTR6FWtt9jQ2d6C_eTA")
+                      .setProjectId("chat-1638e")
+                      .setGcmSenderId("984111126944")
+                      .build());
+                  FirebaseMessaging.getInstance().getToken().addOnSuccessListener(t ->
+                      getSharedPreferences("push", MODE_PRIVATE).edit().putString("token", t).apply());
+              }
+          }
+          EOF
+          cat > droid/app/src/main/java/com/ourchat/app/PushService.java <<'EOF'
+          package com.ourchat.app;
+
+          import android.app.*;
+          import android.content.Intent;
+          import android.media.AudioAttributes;
+          import android.media.RingtoneManager;
+          import com.google.firebase.messaging.FirebaseMessagingService;
+          import com.google.firebase.messaging.RemoteMessage;
+
+          public class PushService extends FirebaseMessagingService {
+              @Override
+              public void onNewToken(String token) {
+                  getSharedPreferences("push", MODE_PRIVATE).edit().putString("token", token).apply();
+              }
+
+              @Override
+              public void onMessageReceived(RemoteMessage msg) {
+                  if (MainActivity.visible) return;
+                  String body = msg.getData().get("body");
+                  if (body == null) body = "New message";
+                  boolean call = body.contains("call");
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  NotificationChannel ch = new NotificationChannel(call ? "calls" : "messages",
+                      call ? "Calls" : "Messages", NotificationManager.IMPORTANCE_HIGH);
+                  if (call) {
+                      ch.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                          new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build());
+                      ch.setVibrationPattern(new long[]{0, 800, 500, 800, 500, 800});
+                  }
+                  nm.createNotificationChannel(ch);
+                  PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  Notification.Builder n = new Notification.Builder(this, ch.getId())
+                      .setSmallIcon(android.R.drawable.sym_action_chat)
+                      .setContentTitle("Our Chat").setContentText(body)
+                      .setContentIntent(open).setAutoCancel(true);
+                  if (call) n.setCategory(Notification.CATEGORY_CALL).setTimeoutAfter(60000);
+                  nm.notify(call ? 2 : 1, n.build());
+              }
+          }
           EOF
           cat > droid/app/src/main/java/com/ourchat/app/MainActivity.java <<'EOF'
           package com.ourchat.app;
@@ -64,6 +138,13 @@ jobs:
               private static final String HOME = "https://vikas-chat123.github.io/Ourchat/";
               private ValueCallback<Uri[]> files;
               private WebView web;
+              static boolean visible;
+
+              @Override
+              protected void onResume() { super.onResume(); visible = true; }
+
+              @Override
+              protected void onPause() { visible = false; super.onPause(); }
 
               @Override
               protected void onCreate(Bundle state) {
@@ -78,6 +159,10 @@ jobs:
                       @JavascriptInterface
                       public void allowScreenshots(boolean allow) {
                           runOnUiThread(() -> secure(!allow));
+                      }
+                      @JavascriptInterface
+                      public String pushToken() {
+                          return getSharedPreferences("push", MODE_PRIVATE).getString("token", "");
                       }
                   }, "AndroidApp");
                   web.setWebViewClient(new WebViewClient() {
@@ -104,7 +189,8 @@ jobs:
                           return true;
                       }
                   });
-                  requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 2);
+                  requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO,
+                      "android.permission.POST_NOTIFICATIONS"}, 2);
                   web.loadUrl(HOME);
               }
 
